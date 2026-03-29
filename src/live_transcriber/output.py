@@ -1,0 +1,110 @@
+"""Вывод результатов: консоль (rich) + JSON-файл."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from .diarizer import SpeakerSegment
+
+
+# Цвета для спикеров в консоли
+SPEAKER_COLORS = [
+    "cyan", "green", "yellow", "magenta", "blue",
+    "red", "bright_cyan", "bright_green", "bright_yellow", "bright_magenta",
+]
+
+
+class SessionOutput:
+    """Управляет выводом сессии: JSON-файл + консоль."""
+
+    def __init__(self, output_dir: str = "./sessions",
+                 filename_template: str = "session_%Y%m%d_%H%M%S.json",
+                 console: bool = True, rich_console: bool = True):
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        self.filename = datetime.now().strftime(filename_template)
+        self.filepath = self.output_dir / self.filename
+        self.use_console = console
+        self.use_rich = rich_console
+
+        self._segments: list[dict] = []
+        self._rich_console = None
+        self._speaker_colors: dict[str, str] = {}
+        self._start_time = datetime.now()
+
+        if self.use_rich and self.use_console:
+            try:
+                from rich.console import Console
+                self._rich_console = Console()
+            except ImportError:
+                self.use_rich = False
+
+    def add_segment(self, segment: SpeakerSegment) -> None:
+        """Добавляет сегмент в вывод."""
+        entry = {
+            "speaker": segment.speaker,
+            "text": segment.text,
+            "start": round(segment.start_time, 2),
+            "end": round(segment.end_time, 2),
+            "language": segment.language,
+            "confidence": round(segment.confidence, 3),
+        }
+        self._segments.append(entry)
+
+        # Консольный вывод
+        if self.use_console:
+            self._print_segment(segment)
+
+        # Обновляем JSON-файл (append-style, перезаписываем весь файл для валидности)
+        self._save_json()
+
+    def _print_segment(self, seg: SpeakerSegment) -> None:
+        """Печатает сегмент в консоль."""
+        ts = self._format_time(seg.start_time)
+        label = f"[{ts}] {seg.speaker}"
+
+        if self.use_rich and self._rich_console:
+            color = self._get_speaker_color(seg.speaker)
+            self._rich_console.print(
+                f"[bold {color}]{label}[/bold {color}]: {seg.text}"
+            )
+        else:
+            print(f"{label}: {seg.text}")
+
+    def _get_speaker_color(self, speaker: str) -> str:
+        if speaker not in self._speaker_colors:
+            idx = len(self._speaker_colors) % len(SPEAKER_COLORS)
+            self._speaker_colors[speaker] = SPEAKER_COLORS[idx]
+        return self._speaker_colors[speaker]
+
+    def _format_time(self, seconds: float) -> str:
+        """Форматирует секунды в MM:SS."""
+        m, s = divmod(int(seconds), 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h:02d}:{m:02d}:{s:02d}"
+        return f"{m:02d}:{s:02d}"
+
+    def _save_json(self) -> None:
+        """Сохраняет все сегменты в JSON."""
+        data = {
+            "session_start": self._start_time.isoformat(),
+            "segments_count": len(self._segments),
+            "segments": self._segments,
+        }
+        with open(self.filepath, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    def finalize(self) -> str:
+        """Финализирует сессию, возвращает путь к JSON."""
+        self._save_json()
+        return str(self.filepath)
+
+    @property
+    def segment_count(self) -> int:
+        return len(self._segments)

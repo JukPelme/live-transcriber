@@ -1,0 +1,54 @@
+# ============================================================
+# Live Transcriber — configuration
+# ============================================================
+
+audio:
+  # Имя устройства захвата (substring match).
+  # Примеры: "CABLE Output", "Stereo Mix", "VB-Audio"
+  # null = показать список и выбрать интерактивно
+  device: null
+  sample_rate: 16000
+  channels: 1
+  # Размер блока в мс (30, 60, 100)
+  block_ms: 30
+
+vad:
+  # Порог вероятности речи (0.0-1.0). Ниже = чувствительнее
+  threshold: 0.5
+  # Минимальная длительность речи (сек) - короче отбрасывается
+  min_speech_s: 0.3
+  # Пауза (сек) после которой сегмент считается завершённым
+  silence_s: 0.6
+
+transcription:
+  # Модель faster-whisper: tiny, base, small, medium, large-v3
+  model: "large-v3"
+  # Устройство: cuda, cpu, auto
+  device: "auto"
+  # Точность: float16, int8, int8_float16
+  compute_type: "float16"
+  # Язык: ru, en, auto (auto = автодетект)
+  language: "ru"
+  # Beam size для декодирования
+  beam_size: 5
+
+diarization:
+  # Модель эмбеддингов pyannote
+  embedding_model: "pyannote/embedding"
+  # HuggingFace token (для загрузки gated-моделей pyannote)
+  # Лучше задать через переменную окружения HF_TOKEN
+  hf_token: null
+  # Порог косинусного расстояния для определения нового спикера
+  similarity_threshold: 0.65
+  # Максимальное число спикеров (0 = без ограничения)
+  max_speakers: 0
+
+output:
+  # Директория для JSON-файлов
+  dir: "./sessions"
+  # Формат имени файла (strftime)
+  filename_template: "session_%Y%m%d_%H%M%S.json"
+  # Печатать транскрипцию в консоль
+  console: true
+  # Цветной вывод (rich)
+  rich_console: true
