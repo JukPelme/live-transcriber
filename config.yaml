@@ -3,9 +3,9 @@
 # ============================================================
 
 audio:
-  # Имя устройства захвата (substring match).
-  # Примеры: "CABLE Output", "Stereo Mix", "VB-Audio"
-  # null = показать список и выбрать интерактивно
+  # Имя устройства вывода для WASAPI Loopback (substring match).
+  # Примеры: "Speakers", "Headphones", "Realtek"
+  # null = автоматически использовать дефолтное устройство вывода
   device: null
   sample_rate: 16000
   channels: 1

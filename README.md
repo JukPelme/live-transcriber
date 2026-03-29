@@ -2,12 +2,19 @@
 
 Консольное приложение для **realtime** транскрибации системного звука с диаризацией спикеров.
 
-Захватывает аудио через VB-Cable (или любой loopback), транскрибирует через Whisper,
-определяет спикеров через pyannote embeddings. Результат — JSON с таймстемпами и speaker ID.
+Захватывает системный звук через WASAPI Loopback (без VB-Cable и прочих виртуальных кабелей),
+транскрибирует через Whisper, определяет спикеров через pyannote embeddings.
+Результат — JSON с таймстемпами и speaker ID.
+
+## Как работает захват звука
+
+На Windows используется **WASAPI Loopback** — встроенный механизм Windows для перехвата
+системного аудио. Никаких дополнительных драйверов или виртуальных кабелей не нужно.
+Приложение просто слушает то, что играет через ваши колонки/наушники.
 
 ## Системные требования
 
-- **OS**: Windows 11 (также Linux)
+- **OS**: Windows 11 (Linux/macOS — через sounddevice fallback)
 - **GPU**: NVIDIA с 6+ GB VRAM (рекомендуется 16 GB)
 - **RAM**: 16+ GB (рекомендуется 32 GB)
 - **CPU**: AMD Ryzen 5 3600 или аналог
@@ -15,17 +22,7 @@
 
 ## Установка
 
-### 1. Установить VB-Cable (Windows)
-
-Скачать и установить: https://vb-audio.com/Cable/
-
-После установки в системе появится виртуальное аудиоустройство **CABLE Output**.
-
-Настройка: **Параметры звука Windows → Звук → Выходное устройство**:
-- Поставить **CABLE Input** как устройство вывода, ИЛИ
-- В конкретном приложении (Zoom, Teams) выбрать **CABLE Input** как динамик
-
-### 2. Установить CUDA Toolkit
+### 1. Установить CUDA Toolkit
 
 Скачать CUDA 12.x: https://developer.nvidia.com/cuda-downloads
 
@@ -35,7 +32,7 @@ nvidia-smi
 nvcc --version
 ```
 
-### 3. Установить Python-зависимости
+### 2. Установить Python-зависимости
 
 ```bash
 # Клонировать проект
@@ -61,7 +58,7 @@ pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
 pip install -e .
 ```
 
-### 4. HuggingFace Token (для pyannote)
+### 3. HuggingFace Token (для pyannote)
 
 Модели pyannote — gated. Нужен токен:
 
@@ -87,22 +84,32 @@ export HF_TOKEN="hf_xxxxxxxxxxxxxxxx"
 live-transcriber --list-devices
 ```
 
-### Запуск с дефолтным конфигом
+### Запуск
 
 ```bash
+# Дефолтное устройство (наушники/колонки)
 live-transcriber
+
+# Указать устройство
+live-transcriber --device "Speakers"
+
+# Указать модель и язык
+live-transcriber --model large-v3 --language ru
+
+# Свой конфиг
+live-transcriber -c my_config.yaml
 ```
 
 При первом запуске модели загрузятся автоматически (~3 GB для large-v3).
 
-### Запуск с параметрами
+### Тестирование из файла (без микрофона)
 
 ```bash
-# Указать устройство и модель
-live-transcriber --device "CABLE Output" --model large-v3 --language ru
+# Быстрый прогон
+python test_from_file.py recording.wav
 
-# Указать свой конфиг
-live-transcriber -c my_config.yaml
+# Эмуляция realtime
+python test_from_file.py meeting.mp3 --realtime
 ```
 
 ### Конфигурация
@@ -111,7 +118,7 @@ live-transcriber -c my_config.yaml
 
 | Параметр | Описание | По умолчанию |
 |----------|----------|--------------|
-| `audio.device` | Имя устройства (подстрока) | null (выбор вручную) |
+| `audio.device` | Устройство вывода (подстрока) | null (дефолтное) |
 | `transcription.model` | Модель Whisper | large-v3 |
 | `transcription.language` | Язык (ru/en/auto) | ru |
 | `transcription.compute_type` | Точность (float16/int8) | float16 |
@@ -150,7 +157,7 @@ live-transcriber -c my_config.yaml
 ## Архитектура
 
 ```
-Capture (sounddevice)
+WASAPI Loopback (системный звук)
     │ audio frames (30ms)
     ▼
 VAD (Silero)
@@ -168,21 +175,25 @@ Output (JSON file + console)
 Три потока: capture (callback), VAD, worker (Whisper + diarization).
 Связь через thread-safe очереди.
 
+Ядро отделено от CLI — к нему можно подключить GUI без переписывания.
+
 ## Портирование на другой ПК
 
 1. Скопировать папку проекта
 2. Установить Python 3.10–3.12 + CUDA
 3. `pip install -e .`
 4. Задать `HF_TOKEN`
-5. Установить VB-Cable (Windows)
-6. Готово
+5. Готово — VB-Cable и прочие драйверы НЕ нужны
 
 ## Решение проблем
 
-**Нет звука / тишина**: Проверьте что в приложении (Zoom/Teams) выход звука = CABLE Input
+**Нет звука / тишина**: Убедитесь что звук совещания играет через то устройство,
+которое используется для захвата. Проверьте `--list-devices`.
 
 **CUDA out of memory**: Уменьшите модель (`--model medium` или `--model small`)
 
 **Много ложных спикеров**: Увеличьте `diarization.similarity_threshold` (0.7–0.8)
 
 **Слишком длинные/короткие фразы**: Настройте `vad.silence_s` (больше = длиннее фразы)
+
+**Linux/macOS**: WASAPI недоступен, используется sounddevice. Нужен PulseAudio/PipeWire monitor.

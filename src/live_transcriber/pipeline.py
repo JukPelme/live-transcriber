@@ -10,7 +10,7 @@ from typing import Optional
 
 import numpy as np
 
-from .audio_capture import AudioCapture, find_device
+from .audio_capture import AudioCapture, find_loopback_device, list_devices
 from .config import AppConfig
 from .diarizer import OnlineDiarizer, SpeakerSegment
 from .output import SessionOutput
@@ -88,17 +88,15 @@ class Pipeline:
         )
         self._diarizer.load()
 
-        # 3. Аудио-устройство
-        device_idx = find_device(cfg.audio.device)
-        self._print_status(f"Захват аудио с устройства #{device_idx}")
-
+        # 3. Аудио-устройство (WASAPI Loopback на Windows)
         self._capture = AudioCapture(
-            device_index=device_idx,
+            device_name=cfg.audio.device,
             sample_rate=cfg.audio.sample_rate,
             channels=cfg.audio.channels,
             block_ms=cfg.audio.block_ms,
             on_audio=self._on_audio_frame,
         )
+        self._print_status(f"Захват аудио: {self._capture.device_name}")
 
         # 4. Запуск потоков
         self._vad_thread = threading.Thread(target=self._vad_loop, daemon=True, name="vad")
