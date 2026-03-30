@@ -137,8 +137,12 @@ class AudioCapture:
         if _is_windows():
             self._device_info = find_loopback_device(device_name)
             self._native_sr = int(self._device_info["defaultSampleRate"])
-            self._native_channels = self._device_info.get("maxInputChannels") or \
-                                    self._device_info.get("maxOutputChannels", 2)
+            # Loopback: берём каналы устройства вывода
+            self._native_channels = max(
+                self._device_info.get("maxInputChannels", 0),
+                self._device_info.get("maxOutputChannels", 0),
+                2,  # fallback: stereo
+            )
         else:
             self._device_info = {"name": device_name or "default"}
             self._native_sr = sample_rate
