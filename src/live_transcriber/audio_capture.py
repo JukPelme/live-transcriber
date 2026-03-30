@@ -98,11 +98,17 @@ def find_loopback_device(name_substring: Optional[str] = None) -> dict:
             # Если не нашли loopback — возвращаем дефолтный output
             return default_output
         else:
-            # Ищем по подстроке
+            # Сначала ищем loopback-устройство по подстроке
             for i in range(p.get_device_count()):
                 dev = p.get_device_info_by_index(i)
                 if (name_substring.lower() in dev["name"].lower() and
-                        (dev.get("isLoopbackDevice", False) or dev.get("maxOutputChannels", 0) > 0)):
+                        dev.get("isLoopbackDevice", False)):
+                    return dev
+            # Fallback: обычное output-устройство
+            for i in range(p.get_device_count()):
+                dev = p.get_device_info_by_index(i)
+                if (name_substring.lower() in dev["name"].lower() and
+                        dev.get("maxOutputChannels", 0) > 0):
                     return dev
             raise RuntimeError(f"Устройство '{name_substring}' не найдено")
     finally:
