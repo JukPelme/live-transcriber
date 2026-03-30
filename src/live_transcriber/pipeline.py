@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import signal
+import sys
 import threading
-import time
+import warnings
 from typing import Optional
 
 import numpy as np
@@ -16,6 +18,20 @@ from .diarizer import OnlineDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .transcriber import WhisperTranscriber, TranscriptionResult
 from .vad import SileroVAD, SpeechSegment
+
+
+def _suppress_warnings() -> None:
+    """Подавляет неинформативные warnings от torchcodec, lightning и т.д."""
+    warnings.filterwarnings("ignore", message=".*torchcodec.*")
+    warnings.filterwarnings("ignore", message=".*libtorchcodec.*")
+    warnings.filterwarnings("ignore", message=".*Redirecting import.*")
+    warnings.filterwarnings("ignore", message=".*ModelCheckpoint.*")
+    warnings.filterwarnings("ignore", message=".*upgrade_checkpoint.*")
+    warnings.filterwarnings("ignore", message=".*task-dependent loss.*")
+    warnings.filterwarnings("ignore", message=".*Found keys that are not in the model.*")
+    warnings.filterwarnings("ignore", message=".*triton not found.*")
+    # CUDA compatibility warning (не подавляем — пусть видит)
+    os.environ["PYTHONWARNINGS"] = "ignore::UserWarning"
 
 
 class Pipeline:
@@ -30,6 +46,7 @@ class Pipeline:
     def __init__(self, config: AppConfig):
         self.config = config
         self._running = False
+        self._paused = False
 
         # Очереди между потоками
         self._audio_queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=500)
@@ -45,9 +62,15 @@ class Pipeline:
         # Потоки
         self._vad_thread: Optional[threading.Thread] = None
         self._worker_thread: Optional[threading.Thread] = None
+        self._keyboard_thread: Optional[threading.Thread] = None
+
+        # Событие остановки
+        self._stop_event = threading.Event()
 
     def start(self) -> None:
         """Инициализирует компоненты и запускает пайплайн."""
+        _suppress_warnings()
+
         cfg = self.config
         self._running = True
 
@@ -59,7 +82,7 @@ class Pipeline:
             rich_console=cfg.output.rich_console,
         )
 
-        # 2. Загрузка моделей (последовательно, показываем прогресс)
+        # 2. Загрузка моделей
         self._print_status("Загрузка Silero VAD...")
         self._vad = SileroVAD(
             threshold=cfg.vad.threshold,
@@ -88,7 +111,7 @@ class Pipeline:
         )
         self._diarizer.load()
 
-        # 3. Аудио-устройство (WASAPI Loopback на Windows)
+        # 3. Аудио-устройство
         self._capture = AudioCapture(
             device_name=cfg.audio.device,
             sample_rate=cfg.audio.sample_rate,
@@ -101,36 +124,47 @@ class Pipeline:
         # 4. Запуск потоков
         self._vad_thread = threading.Thread(target=self._vad_loop, daemon=True, name="vad")
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True, name="worker")
+        self._keyboard_thread = threading.Thread(target=self._keyboard_loop, daemon=True, name="keyboard")
         self._vad_thread.start()
         self._worker_thread.start()
+        self._keyboard_thread.start()
 
         # 5. Запуск захвата
         self._capture.start()
-        self._print_status("Запущено! Нажмите Ctrl+C для остановки.\n")
+        self._print_status("Запущено! Клавиши: [Q] выход  [P] пауза  [M] маркер\n")
 
     def stop(self) -> None:
-        """Останавливает пайплайн."""
+        """Останавливает пайплайн. Не зависает."""
+        if not self._running:
+            return
         self._running = False
+        self._stop_event.set()
 
-        # Останавливаем захват
+        # Останавливаем захват первым делом
         if self._capture:
-            self._capture.stop()
+            try:
+                self._capture.stop()
+            except Exception:
+                pass
 
-        # Отправляем sentinel-ы в очереди
-        self._audio_queue.put(None)
-        self._speech_queue.put(None)
+        # Очищаем очереди чтобы потоки не блокировались
+        self._drain_queue(self._audio_queue)
+        self._drain_queue(self._speech_queue)
 
-        # Ждём потоки
-        if self._vad_thread and self._vad_thread.is_alive():
-            self._vad_thread.join(timeout=3)
-        if self._worker_thread and self._worker_thread.is_alive():
-            self._worker_thread.join(timeout=5)
+        # Sentinel-ы
+        try:
+            self._audio_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        try:
+            self._speech_queue.put_nowait(None)
+        except queue.Full:
+            pass
 
-        # Flush VAD
-        if self._vad:
-            seg = self._vad.flush()
-            if seg is not None:
-                self._process_segment(seg)
+        # Ждём потоки с коротким таймаутом
+        for t in [self._vad_thread, self._worker_thread]:
+            if t and t.is_alive():
+                t.join(timeout=2)
 
         # Финализация
         if self._output:
@@ -140,25 +174,82 @@ class Pipeline:
                                f"Спикеров: {self._diarizer.speaker_count if self._diarizer else 0}")
 
     def wait(self) -> None:
-        """Ожидает завершения (Ctrl+C)."""
-        stop_event = threading.Event()
-
+        """Ожидает завершения (Ctrl+C или Q)."""
         def handler(sig, frame):
             self._print_status("\nОстановка...")
-            stop_event.set()
+            self._stop_event.set()
 
         signal.signal(signal.SIGINT, handler)
         signal.signal(signal.SIGTERM, handler)
 
-        stop_event.wait()
+        # Ждём сигнала остановки
+        self._stop_event.wait()
         self.stop()
+
+    def toggle_pause(self) -> None:
+        """Переключает паузу."""
+        self._paused = not self._paused
+        state = "ПАУЗА" if self._paused else "ЗАПИСЬ"
+        self._print_status(f"\n>>> {state} <<<\n")
+
+    def add_marker(self) -> None:
+        """Добавляет маркер в текущую позицию."""
+        if self._output:
+            import time
+            marker_time = time.time() - self._output._start_time.timestamp()
+            self._output.add_marker(marker_time)
+            self._print_status(f"\n>>> МАРКЕР [{self._output._format_time(marker_time)}] <<<\n")
+
+    def _keyboard_loop(self) -> None:
+        """Поток обработки клавиатуры."""
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                while self._running:
+                    if msvcrt.kbhit():
+                        key = msvcrt.getch().decode("utf-8", errors="ignore").lower()
+                        if key == "q":
+                            self._print_status("\nВыход...")
+                            self._stop_event.set()
+                            return
+                        elif key == "p":
+                            self.toggle_pause()
+                        elif key == "m":
+                            self.add_marker()
+                    else:
+                        self._stop_event.wait(timeout=0.1)
+            else:
+                # Linux/macOS
+                import select
+                import tty
+                import termios
+                old_settings = termios.tcgetattr(sys.stdin)
+                try:
+                    tty.setcbreak(sys.stdin.fileno())
+                    while self._running:
+                        if select.select([sys.stdin], [], [], 0.1)[0]:
+                            key = sys.stdin.read(1).lower()
+                            if key == "q":
+                                self._print_status("\nВыход...")
+                                self._stop_event.set()
+                                return
+                            elif key == "p":
+                                self.toggle_pause()
+                            elif key == "m":
+                                self.add_marker()
+                finally:
+                    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+        except Exception:
+            pass  # Если терминал не поддерживает — просто не обрабатываем клавиши
 
     def _on_audio_frame(self, frame: np.ndarray) -> None:
         """Callback от AudioCapture — кладёт фрейм в очередь VAD."""
+        if self._paused:
+            return
         try:
             self._audio_queue.put_nowait(frame)
         except queue.Full:
-            pass  # Пропускаем фрейм при переполнении
+            pass
 
     def _vad_loop(self) -> None:
         """Поток VAD: читает фреймы, детектит речь, отправляет сегменты."""
@@ -176,7 +267,7 @@ class Pipeline:
                 try:
                     self._speech_queue.put(segment, timeout=1.0)
                 except queue.Full:
-                    pass  # Пропускаем при переполнении
+                    pass
 
     def _worker_loop(self) -> None:
         """Поток обработки: транскрибация + диаризация."""
@@ -193,7 +284,9 @@ class Pipeline:
 
     def _process_segment(self, segment: SpeechSegment) -> None:
         """Транскрибирует и диаризирует один сегмент."""
-        # Транскрибация
+        if not self._running:
+            return
+
         result = self._transcriber.transcribe(
             audio=segment.audio,
             sample_rate=segment.sample_rate,
@@ -203,13 +296,11 @@ class Pipeline:
         if result is None:
             return
 
-        # Диаризация
         speaker = self._diarizer.identify(
             audio=segment.audio,
             sample_rate=segment.sample_rate,
         )
 
-        # Вывод
         speaker_segment = SpeakerSegment(
             text=result.text,
             speaker=speaker,
@@ -219,6 +310,15 @@ class Pipeline:
             confidence=result.confidence,
         )
         self._output.add_segment(speaker_segment)
+
+    @staticmethod
+    def _drain_queue(q: queue.Queue) -> None:
+        """Очищает очередь."""
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
 
     def _print_status(self, msg: str) -> None:
         """Печатает статусное сообщение."""

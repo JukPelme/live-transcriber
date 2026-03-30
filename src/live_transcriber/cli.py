@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+# Подавляем warnings ДО импорта torch/pyannote
+import warnings
+import os
+warnings.filterwarnings("ignore", message=".*torchcodec.*")
+warnings.filterwarnings("ignore", message=".*Redirecting import.*")
+warnings.filterwarnings("ignore", message=".*ModelCheckpoint.*")
+warnings.filterwarnings("ignore", message=".*upgrade_checkpoint.*")
+warnings.filterwarnings("ignore", message=".*task-dependent loss.*")
+warnings.filterwarnings("ignore", message=".*Found keys that are not.*")
+warnings.filterwarnings("ignore", message=".*triton not found.*")
+os.environ.setdefault("PYTHONWARNINGS", "ignore::UserWarning")
+
 import argparse
 import sys
 from pathlib import Path

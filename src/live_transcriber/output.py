@@ -33,6 +33,7 @@ class SessionOutput:
         self.use_rich = rich_console
 
         self._segments: list[dict] = []
+        self._markers: list[dict] = []
         self._rich_console = None
         self._speaker_colors: dict[str, str] = {}
         self._start_time = datetime.now()
@@ -61,6 +62,17 @@ class SessionOutput:
             self._print_segment(segment)
 
         # Обновляем JSON-файл (append-style, перезаписываем весь файл для валидности)
+        self._save_json()
+
+    def add_marker(self, time_seconds: float, label: str = "") -> None:
+        """Добавляет маркер (важный момент) в сессию."""
+        marker = {
+            "type": "marker",
+            "time": round(time_seconds, 2),
+            "time_formatted": self._format_time(time_seconds),
+            "label": label,
+        }
+        self._markers.append(marker)
         self._save_json()
 
     def _print_segment(self, seg: SpeakerSegment) -> None:
@@ -95,7 +107,9 @@ class SessionOutput:
         data = {
             "session_start": self._start_time.isoformat(),
             "segments_count": len(self._segments),
+            "markers_count": len(self._markers),
             "segments": self._segments,
+            "markers": self._markers,
         }
         with open(self.filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
