@@ -55,8 +55,23 @@ def main() -> None:
         default=None,
         help="Язык транскрибации (ru/en/auto)",
     )
+    parser.add_argument(
+        "--export",
+        type=str,
+        default=None,
+        metavar="JSON_FILE",
+        help="Экспортировать JSON-сессию в TXT и SRT",
+    )
 
     args = parser.parse_args()
+
+    # Экспорт
+    if args.export:
+        from .export import export_all
+        paths = export_all(args.export)
+        for fmt, path in paths.items():
+            print(f"  {fmt}: {path}")
+        sys.exit(0)
 
     # Список устройств
     if args.list_devices:

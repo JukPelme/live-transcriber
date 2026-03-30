@@ -173,6 +173,15 @@ class Pipeline:
             self._print_status(f"Сегментов: {self._output.segment_count}, "
                                f"Спикеров: {self._diarizer.speaker_count if self._diarizer else 0}")
 
+            # Автоэкспорт в TXT
+            if self._output.segment_count > 0:
+                try:
+                    from .export import export_txt
+                    txt_path = export_txt(path)
+                    self._print_status(f"Текст: {txt_path}")
+                except Exception:
+                    pass
+
     def wait(self) -> None:
         """Ожидает завершения (Ctrl+C или Q)."""
         def handler(sig, frame):
