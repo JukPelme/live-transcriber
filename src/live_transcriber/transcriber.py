@@ -2,10 +2,30 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
+
+
+# Известные галлюцинации Whisper (из обучающих данных YouTube)
+HALLUCINATION_PATTERNS = [
+    r"[Сс]убтитры\s*(сделал|создал|подготовил|выполнил|редактировал)",
+    r"[Пп]родолжение\s+следует",
+    r"[Сс]пасибо\s+за\s+(просмотр|подписку|внимание)",
+    r"[Пп]одписывайтесь\s+на\s+канал",
+    r"[Сс]тавьте\s+лайк",
+    r"[Рр]едактор\s+субтитров",
+    r"Amara\.org",
+    r"subtitles?\s+by",
+    r"[Мм]узыка",
+    r"^\.\.\.$",
+    r"^\.+$",
+]
+
+# Минимальный порог уверенности (ниже = скорее всего галлюцинация)
+MIN_LOG_PROB = -1.0
 
 
 @dataclass
@@ -15,7 +35,6 @@ class TranscriptionResult:
     language: str
     start_time: float
     end_time: float
-    # Уверенность модели (среднее по словам)
     confidence: float = 0.0
 
 
@@ -31,6 +50,9 @@ class WhisperTranscriber:
         self.language = language
         self.beam_size = beam_size
         self._model = None
+        self._hallucination_re = re.compile(
+            "|".join(HALLUCINATION_PATTERNS), re.IGNORECASE
+        )
 
     def load(self) -> None:
         """Загружает модель (отложенная инициализация)."""
@@ -44,17 +66,7 @@ class WhisperTranscriber:
 
     def transcribe(self, audio: np.ndarray, sample_rate: int = 16000,
                    start_time: float = 0.0, end_time: float = 0.0) -> Optional[TranscriptionResult]:
-        """Транскрибирует аудио-сегмент.
-
-        Args:
-            audio: float32 массив нормализованного аудио
-            sample_rate: частота дискретизации
-            start_time: время начала сегмента в сессии
-            end_time: время конца сегмента
-
-        Returns:
-            TranscriptionResult или None если текст пустой.
-        """
+        """Транскрибирует аудио-сегмент."""
         if self._model is None:
             self.load()
 
@@ -64,7 +76,7 @@ class WhisperTranscriber:
             audio,
             language=lang,
             beam_size=self.beam_size,
-            vad_filter=False,  # VAD уже применён
+            vad_filter=False,
             without_timestamps=True,
         )
 
@@ -73,13 +85,24 @@ class WhisperTranscriber:
         count = 0
         for seg in segments:
             text = seg.text.strip()
-            if text:
-                texts.append(text)
-                total_prob += seg.avg_logprob
-                count += 1
+            if not text:
+                continue
+            # Фильтр по уверенности — очень низкая = галлюцинация
+            if seg.avg_logprob < MIN_LOG_PROB:
+                continue
+            # Фильтр повторов (одно слово повторяется 3+ раз)
+            if self._is_repetition(text):
+                continue
+            texts.append(text)
+            total_prob += seg.avg_logprob
+            count += 1
 
         full_text = " ".join(texts).strip()
         if not full_text:
+            return None
+
+        # Фильтр галлюцинаций по паттернам
+        if self._is_hallucination(full_text):
             return None
 
         avg_confidence = (total_prob / count) if count > 0 else 0.0
@@ -91,3 +114,18 @@ class WhisperTranscriber:
             end_time=end_time,
             confidence=avg_confidence,
         )
+
+    def _is_hallucination(self, text: str) -> bool:
+        """Проверяет текст на известные галлюцинации."""
+        return bool(self._hallucination_re.search(text))
+
+    @staticmethod
+    def _is_repetition(text: str) -> bool:
+        """Детектит бессмысленные повторы ('да да да да')."""
+        words = text.lower().split()
+        if len(words) < 3:
+            return False
+        unique = set(words)
+        if len(unique) == 1 and len(words) >= 3:
+            return True
+        return False
