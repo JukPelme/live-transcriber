@@ -14,11 +14,13 @@ audio:
 
 vad:
   # Порог вероятности речи (0.0-1.0). Ниже = чувствительнее
-  threshold: 0.5
+  threshold: 0.4
   # Минимальная длительность речи (сек) - короче отбрасывается
   min_speech_s: 0.3
   # Пауза (сек) после которой сегмент считается завершённым
-  silence_s: 0.6
+  silence_s: 0.5
+  # Максимальная длительность сегмента (сек) — принудительно режет
+  max_speech_s: 5.0
 
 transcription:
   # Модель faster-whisper: tiny, base, small, medium, large-v3
@@ -39,9 +41,9 @@ diarization:
   # Лучше задать через переменную окружения HF_TOKEN
   hf_token: null
   # Порог косинусного расстояния для определения нового спикера
-  similarity_threshold: 0.65
+  similarity_threshold: 0.55
   # Максимальное число спикеров (0 = без ограничения)
-  max_speakers: 0
+  max_speakers: 10
 
 output:
   # Директория для JSON-файлов

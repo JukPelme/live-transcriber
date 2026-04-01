@@ -18,6 +18,7 @@ from .diarizer import OnlineDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .transcriber import WhisperTranscriber, TranscriptionResult
 from .vad import SileroVAD, SpeechSegment
+from .source_monitor import SourceMonitor
 
 
 def _suppress_warnings() -> None:
@@ -43,10 +44,11 @@ class Pipeline:
     - Worker поток: транскрибация + диаризация (GPU-bound)
     """
 
-    def __init__(self, config: AppConfig):
+    def __init__(self, config: AppConfig, debug: bool = False):
         self.config = config
         self._running = False
         self._paused = False
+        self._debug = debug
 
         # Очереди между потоками
         self._audio_queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=500)
@@ -63,6 +65,9 @@ class Pipeline:
         self._vad_thread: Optional[threading.Thread] = None
         self._worker_thread: Optional[threading.Thread] = None
         self._keyboard_thread: Optional[threading.Thread] = None
+
+        # Мониторинг источников аудио
+        self._source_monitor: Optional[SourceMonitor] = None
 
         # Событие остановки
         self._stop_event = threading.Event()
@@ -88,6 +93,7 @@ class Pipeline:
             threshold=cfg.vad.threshold,
             min_speech_s=cfg.vad.min_speech_s,
             silence_s=cfg.vad.silence_s,
+            max_speech_s=cfg.vad.max_speech_s,
             sample_rate=cfg.audio.sample_rate,
         )
 
@@ -111,7 +117,12 @@ class Pipeline:
         )
         self._diarizer.load()
 
-        # 3. Аудио-устройство
+        # 3. Мониторинг источников
+        self._source_monitor = SourceMonitor(poll_interval=1.0)
+        self._source_monitor.start()
+        self._print_status("Мониторинг источников аудио...")
+
+        # 4. Аудио-устройство
         self._capture = AudioCapture(
             device_name=cfg.audio.device,
             sample_rate=cfg.audio.sample_rate,
@@ -121,7 +132,7 @@ class Pipeline:
         )
         self._print_status(f"Захват аудио: {self._capture.device_name}")
 
-        # 4. Запуск потоков
+        # 5. Запуск потоков
         self._vad_thread = threading.Thread(target=self._vad_loop, daemon=True, name="vad")
         self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True, name="worker")
         self._keyboard_thread = threading.Thread(target=self._keyboard_loop, daemon=True, name="keyboard")
@@ -129,7 +140,7 @@ class Pipeline:
         self._worker_thread.start()
         self._keyboard_thread.start()
 
-        # 5. Запуск захвата
+        # 6. Запуск захвата
         self._capture.start()
         self._print_status("Запущено! Клавиши: [Q] выход  [P] пауза  [M] маркер\n")
 
@@ -160,6 +171,10 @@ class Pipeline:
             self._speech_queue.put_nowait(None)
         except queue.Full:
             pass
+
+        # Останавливаем монитор источников
+        if self._source_monitor:
+            self._source_monitor.stop()
 
         # Ждём потоки с коротким таймаутом
         for t in [self._vad_thread, self._worker_thread]:
@@ -262,6 +277,11 @@ class Pipeline:
 
     def _vad_loop(self) -> None:
         """Поток VAD: читает фреймы, детектит речь, отправляет сегменты."""
+        import time as _time
+        _last_level_print = 0
+        _frame_count = 0
+        _max_level = 0.0
+
         while self._running:
             try:
                 frame = self._audio_queue.get(timeout=0.1)
@@ -271,8 +291,25 @@ class Pipeline:
             if frame is None:
                 break
 
+            # Диагностика: уровень аудио каждые 3 сек (только --debug)
+            _frame_count += 1
+            if self._debug:
+                rms = float(np.sqrt(np.mean(frame ** 2)))
+                _max_level = max(_max_level, rms)
+                now = _time.time()
+                if now - _last_level_print >= 3.0:
+                    peak_db = 20 * np.log10(_max_level + 1e-10)
+                    bars = int(min(_max_level * 200, 30))
+                    bar_str = chr(9608) * bars + chr(9617) * (30 - bars)
+                    self._print_status(f"  Audio: [{bar_str}] peak={peak_db:.0f}dB  frames={_frame_count}")
+                    _last_level_print = now
+                    _max_level = 0.0
+
             segment = self._vad.process_frame(frame)
             if segment is not None:
+                if self._debug:
+                    dur = segment.end_time - segment.start_time
+                    self._print_status(f"  VAD: segment {dur:.1f}s")
                 try:
                     self._speech_queue.put(segment, timeout=1.0)
                 except queue.Full:
@@ -291,6 +328,9 @@ class Pipeline:
 
             self._process_segment(segment)
 
+    # Сегменты длиннее этого — пробуем разделить по спикерам через окна
+    LONG_SEGMENT_THRESHOLD = 5.0
+
     def _process_segment(self, segment: SpeechSegment) -> None:
         """Транскрибирует и диаризирует один сегмент."""
         if not self._running:
@@ -305,20 +345,104 @@ class Pipeline:
         if result is None:
             return
 
-        speaker = self._diarizer.identify(
+        # Определяем источник аудио
+        source = ""
+        if self._source_monitor:
+            source = self._source_monitor.get_active_source_label()
+
+        duration = segment.end_time - segment.start_time
+
+        # Длинный сегмент + есть 2+ спикера + есть word timestamps → оконное разделение
+        if (duration >= self.LONG_SEGMENT_THRESHOLD
+                and self._diarizer.speaker_count >= 2
+                and result.words):
+            self._process_long_segment(segment, result, source)
+        else:
+            # Обычная диаризация (создаёт спикеров)
+            speaker = self._diarizer.identify(
+                audio=segment.audio,
+                sample_rate=segment.sample_rate,
+            )
+            speaker_segment = SpeakerSegment(
+                text=result.text,
+                speaker=speaker,
+                start_time=result.start_time,
+                end_time=result.end_time,
+                language=result.language,
+                confidence=result.confidence,
+                source=source,
+            )
+            self._output.add_segment(speaker_segment)
+
+    def _process_long_segment(self, segment, result, source: str) -> None:
+        """Длинный сегмент — разбиваем по спикерам через окна."""
+        # Получаем спикеров по окнам (только существующие, без создания новых)
+        speaker_windows = self._diarizer.assign_windowed(
             audio=segment.audio,
             sample_rate=segment.sample_rate,
         )
 
-        speaker_segment = SpeakerSegment(
-            text=result.text,
-            speaker=speaker,
-            start_time=result.start_time,
-            end_time=result.end_time,
-            language=result.language,
-            confidence=result.confidence,
-        )
-        self._output.add_segment(speaker_segment)
+        # Один спикер — выводим как обычно
+        speakers_set = set(w[2] for w in speaker_windows)
+        if len(speakers_set) == 1:
+            speaker_segment = SpeakerSegment(
+                text=result.text,
+                speaker=speaker_windows[0][2],
+                start_time=result.start_time,
+                end_time=result.end_time,
+                language=result.language,
+                confidence=result.confidence,
+                source=source,
+            )
+            self._output.add_segment(speaker_segment)
+            return
+
+        # Несколько спикеров — разрезаем текст по word timestamps
+        words = result.words
+        if not words:
+            return
+
+        def get_speaker_for_time(t):
+            for w_start, w_end, spk in speaker_windows:
+                if w_start <= t < w_end:
+                    return spk
+            return speaker_windows[-1][2]
+
+        # Группируем слова по спикеру
+        groups = []
+        cur_spk = None
+        cur_words = []
+        cur_start = 0.0
+
+        for w in words:
+            spk = get_speaker_for_time(w.start)
+            if spk != cur_spk:
+                if cur_words and cur_spk:
+                    text = " ".join(cw.word for cw in cur_words)
+                    groups.append((cur_spk, text, cur_start, cur_words[-1].end))
+                cur_spk = spk
+                cur_words = [w]
+                cur_start = w.start
+            else:
+                cur_words.append(w)
+
+        if cur_words and cur_spk:
+            text = " ".join(cw.word for cw in cur_words)
+            groups.append((cur_spk, text, cur_start, cur_words[-1].end))
+
+        for spk, text, g_start, g_end in groups:
+            if not text.strip():
+                continue
+            speaker_segment = SpeakerSegment(
+                text=text.strip(),
+                speaker=spk,
+                start_time=segment.start_time + g_start,
+                end_time=segment.start_time + g_end,
+                language=result.language,
+                confidence=result.confidence,
+                source=source,
+            )
+            self._output.add_segment(speaker_segment)
 
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:

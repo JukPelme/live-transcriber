@@ -11,7 +11,9 @@ import numpy as np
 
 # Известные галлюцинации Whisper (из обучающих данных YouTube)
 HALLUCINATION_PATTERNS = [
-    r"[Сс]убтитры\s*(сделал|создал|подготовил|выполнил|редактировал)",
+    r"[Сс]убтитры\s*(сделал[аи]?|создал[аи]?|создавал[аи]?|подготовил[аи]?|выполнил[аи]?|редактировал[аи]?)",
+    r"DimaTorzok",
+    r"[Сс]убтитры\s+создавал",
     r"[Пп]родолжение\s+следует",
     r"[Сс]пасибо\s+за\s+(просмотр|подписку|внимание)",
     r"[Пп]одписывайтесь\s+на\s+канал",
@@ -29,6 +31,14 @@ MIN_LOG_PROB = -1.0
 
 
 @dataclass
+class WordInfo:
+    """Слово с таймстемпом."""
+    word: str
+    start: float
+    end: float
+
+
+@dataclass
 class TranscriptionResult:
     """Результат транскрибации одного сегмента."""
     text: str
@@ -36,6 +46,7 @@ class TranscriptionResult:
     start_time: float
     end_time: float
     confidence: float = 0.0
+    words: list = None
 
 
 class WhisperTranscriber:
@@ -77,10 +88,11 @@ class WhisperTranscriber:
             language=lang,
             beam_size=self.beam_size,
             vad_filter=False,
-            without_timestamps=True,
+            word_timestamps=True,
         )
 
         texts = []
+        all_words = []
         total_prob = 0.0
         count = 0
         for seg in segments:
@@ -96,7 +108,9 @@ class WhisperTranscriber:
             texts.append(text)
             total_prob += seg.avg_logprob
             count += 1
-
+            if hasattr(seg, 'words') and seg.words:
+                for w in seg.words:
+                    all_words.append(WordInfo(word=w.word.strip(), start=w.start, end=w.end))
         full_text = " ".join(texts).strip()
         if not full_text:
             return None
@@ -113,6 +127,7 @@ class WhisperTranscriber:
             start_time=start_time,
             end_time=end_time,
             confidence=avg_confidence,
+            words=all_words if all_words else None,
         )
 
     def _is_hallucination(self, text: str) -> bool:

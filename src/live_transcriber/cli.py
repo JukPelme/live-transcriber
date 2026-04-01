@@ -12,6 +12,8 @@ warnings.filterwarnings("ignore", message=".*upgrade_checkpoint.*")
 warnings.filterwarnings("ignore", message=".*task-dependent loss.*")
 warnings.filterwarnings("ignore", message=".*Found keys that are not.*")
 warnings.filterwarnings("ignore", message=".*triton not found.*")
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
 os.environ.setdefault("PYTHONWARNINGS", "ignore::UserWarning")
 
 import argparse
@@ -54,6 +56,11 @@ def main() -> None:
         type=str,
         default=None,
         help="Язык транскрибации (ru/en/auto)",
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Показывать уровень аудио и диагностику VAD",
     )
     parser.add_argument(
         "--export",
@@ -105,7 +112,7 @@ def main() -> None:
     print(f"  VAD:     threshold={config.vad.threshold}, silence={config.vad.silence_s}s")
     print("=" * 60)
 
-    pipeline = Pipeline(config)
+    pipeline = Pipeline(config, debug=args.debug)
     try:
         pipeline.start()
         pipeline.wait()

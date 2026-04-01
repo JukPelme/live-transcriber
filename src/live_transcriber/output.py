@@ -55,6 +55,8 @@ class SessionOutput:
             "language": segment.language,
             "confidence": round(segment.confidence, 3),
         }
+        if segment.source:
+            entry["source"] = segment.source
         self._segments.append(entry)
 
         # Консольный вывод
@@ -78,12 +80,14 @@ class SessionOutput:
     def _print_segment(self, seg: SpeakerSegment) -> None:
         """Печатает сегмент в консоль."""
         ts = self._format_time(seg.start_time)
-        label = f"[{ts}] {seg.speaker}"
+        source_tag = f" [{seg.source}]" if seg.source else ""
+        label = f"[{ts}]{source_tag} {seg.speaker}"
 
         if self.use_rich and self._rich_console:
             color = self._get_speaker_color(seg.speaker)
+            source_part = f"[dim white]{source_tag}[/dim white]" if seg.source else ""
             self._rich_console.print(
-                f"[bold {color}]{label}[/bold {color}]: {seg.text}"
+                f"[bold {color}][{ts}]{source_part} {seg.speaker}[/bold {color}]: {seg.text}"
             )
         else:
             print(f"{label}: {seg.text}")

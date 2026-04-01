@@ -26,10 +26,12 @@ class SileroVAD:
     """
 
     def __init__(self, threshold: float = 0.5, min_speech_s: float = 0.3,
-                 silence_s: float = 0.6, sample_rate: int = 16000):
+                 silence_s: float = 0.6, max_speech_s: float = 3.0,
+                 sample_rate: int = 16000):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
+        self.max_speech_s = max_speech_s
         self.sample_rate = sample_rate
 
         # Загрузка модели Silero VAD
@@ -79,6 +81,14 @@ class SileroVAD:
                     self._speech_start = current_time
                 self._speech_buffer.append(chunk)
                 self._silence_samples = 0
+
+                # Принудительное завершение длинного сегмента
+                if self.max_speech_s > 0:
+                    speech_duration = sum(len(b) for b in self._speech_buffer) / self.sample_rate
+                    if speech_duration >= self.max_speech_s:
+                        segment = self._finalize_segment()
+                        if segment is not None:
+                            return segment
             else:
                 # Тишина
                 if self._speech_start is not None:
