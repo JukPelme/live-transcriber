@@ -93,6 +93,9 @@ class Pipeline:
             threshold=cfg.vad.threshold,
             min_speech_s=cfg.vad.min_speech_s,
             silence_s=cfg.vad.silence_s,
+            soft_cut_s=cfg.vad.soft_cut_s,
+            soft_cut_prob=cfg.vad.soft_cut_prob,
+            max_speech_s=cfg.vad.max_speech_s,
             sample_rate=cfg.audio.sample_rate,
         )
 

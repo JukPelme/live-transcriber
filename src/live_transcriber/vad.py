@@ -22,15 +22,23 @@ class SileroVAD:
     """Потоковый VAD на Silero.
 
     Принимает аудио-фреймы, детектит речь, собирает сегменты.
-    Когда обнаруживается пауза >= silence_s — возвращает готовый сегмент.
+    Завершает сегмент когда:
+    1. Пауза >= silence_s (основной режим)
+    2. Мягкая разрезка: сегмент > soft_cut_s и prob упал ниже soft_cut_prob
+       (микропауза между предложениями — режем между словами, не посередине)
+    3. Жёсткий fallback: max_speech_s — принудительно, если нет пауз вообще
     """
 
     def __init__(self, threshold: float = 0.5, min_speech_s: float = 0.3,
-                 silence_s: float = 0.6,
+                 silence_s: float = 0.6, soft_cut_s: float = 5.0,
+                 soft_cut_prob: float = 0.7, max_speech_s: float = 15.0,
                  sample_rate: int = 16000):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
+        self.soft_cut_s = soft_cut_s
+        self.soft_cut_prob = soft_cut_prob
+        self.max_speech_s = max_speech_s
         self.sample_rate = sample_rate
 
         # Загрузка модели Silero VAD
@@ -45,6 +53,8 @@ class SileroVAD:
         self._speech_start: Optional[float] = None
         self._silence_samples: int = 0
         self._total_samples: int = 0
+        # Для мягкой разрезки: счётчик фреймов с низкой prob
+        self._low_prob_samples: int = 0
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -52,6 +62,7 @@ class SileroVAD:
         self._speech_start = None
         self._silence_samples = 0
         self._total_samples = 0
+        self._low_prob_samples = 0
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
@@ -67,7 +78,6 @@ class SileroVAD:
         self._total_samples += len(frame)
 
         # Silero VAD принимает фреймы 512 или 256 сэмплов при 16kHz
-        # Если фрейм другого размера — разбиваем
         segments = self._split_for_vad(frame)
 
         for chunk in segments:
@@ -81,8 +91,30 @@ class SileroVAD:
                 self._speech_buffer.append(chunk)
                 self._silence_samples = 0
 
+                # Мягкая разрезка: prob выше threshold, но ниже soft_cut_prob
+                if prob < self.soft_cut_prob:
+                    self._low_prob_samples += len(chunk)
+                else:
+                    self._low_prob_samples = 0
+
+                speech_duration = sum(len(b) for b in self._speech_buffer) / self.sample_rate
+
+                # Мягкая разрезка: сегмент длинный + микропауза (150мс+ пониженной prob)
+                if (self.soft_cut_s > 0
+                        and speech_duration >= self.soft_cut_s
+                        and self._low_prob_samples / self.sample_rate >= 0.15):
+                    segment = self._finalize_segment()
+                    if segment is not None:
+                        return segment
+
+                # Жёсткий fallback
+                if self.max_speech_s > 0 and speech_duration >= self.max_speech_s:
+                    segment = self._finalize_segment()
+                    if segment is not None:
+                        return segment
             else:
                 # Тишина
+                self._low_prob_samples = 0
                 if self._speech_start is not None:
                     self._speech_buffer.append(chunk)
                     self._silence_samples += len(chunk)
@@ -123,6 +155,7 @@ class SileroVAD:
         self._speech_buffer.clear()
         self._speech_start = None
         self._silence_samples = 0
+        self._low_prob_samples = 0
         self._model.reset_states()
 
         # Фильтр коротких сегментов

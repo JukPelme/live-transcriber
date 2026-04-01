@@ -14,11 +14,16 @@ audio:
 
 vad:
   # Порог вероятности речи (0.0-1.0). Ниже = чувствительнее
-  threshold: 0.4
+  threshold: 0.2
   # Минимальная длительность речи (сек) - короче отбрасывается
   min_speech_s: 0.3
   # Пауза (сек) после которой сегмент считается завершённым
   silence_s: 0.5
+  # Мягкая разрезка: если сегмент длиннее soft_cut_s и VAD prob < soft_cut_prob 150мс+
+  soft_cut_s: 5.0
+  soft_cut_prob: 0.7
+  # Жёсткий fallback: принудительная разрезка (сек). 0 = отключено
+  max_speech_s: 15.0
 
 transcription:
   # Модель faster-whisper: tiny, base, small, medium, large-v3

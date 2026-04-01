@@ -20,9 +20,12 @@ class AudioConfig:
 
 @dataclass
 class VADConfig:
-    threshold: float = 0.5
+    threshold: float = 0.2
     min_speech_s: float = 0.3
-    silence_s: float = 0.6
+    silence_s: float = 0.5
+    soft_cut_s: float = 5.0
+    soft_cut_prob: float = 0.7
+    max_speech_s: float = 15.0
 
 
 @dataclass
