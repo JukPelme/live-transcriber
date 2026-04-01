@@ -14,7 +14,7 @@ import numpy as np
 
 from .audio_capture import AudioCapture, find_loopback_device, list_devices
 from .config import AppConfig
-from .diarizer import OnlineDiarizer, SpeakerSegment
+from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .transcriber import WhisperTranscriber, TranscriptionResult
 from .vad import SileroVAD, SpeechSegment
@@ -58,7 +58,7 @@ class Pipeline:
         self._capture: Optional[AudioCapture] = None
         self._vad: Optional[SileroVAD] = None
         self._transcriber: Optional[WhisperTranscriber] = None
-        self._diarizer: Optional[OnlineDiarizer] = None
+        self._diarizer: Optional[HybridDiarizer] = None
         self._output: Optional[SessionOutput] = None
 
         # Потоки
@@ -106,20 +106,19 @@ class Pipeline:
         )
         self._transcriber.load()
 
-        self._print_status("Загрузка модели диаризации...")
-        self._diarizer = OnlineDiarizer(
-            embedding_model=cfg.diarization.embedding_model,
-            hf_token=cfg.diarization.hf_token,
-            similarity_threshold=cfg.diarization.similarity_threshold,
-            max_speakers=cfg.diarization.max_speakers,
-            device=cfg.transcription.device,
-        )
-        self._diarizer.load()
-
         # 3. Мониторинг источников
         self._source_monitor = SourceMonitor(poll_interval=1.0)
         self._source_monitor.start()
         self._print_status("Мониторинг источников аудио...")
+
+        self._print_status("Инициализация диаризации (pitch/energy)...")
+        self._diarizer = HybridDiarizer(
+            source_monitor=self._source_monitor,
+            pitch_threshold=cfg.diarization.pitch_threshold,
+            energy_weight=cfg.diarization.energy_weight,
+            max_speakers=cfg.diarization.max_speakers,
+            memory_s=cfg.diarization.memory_s,
+        )
 
         # 4. Аудио-устройство
         self._capture = AudioCapture(
@@ -327,9 +326,6 @@ class Pipeline:
 
             self._process_segment(segment)
 
-    # Сегменты длиннее этого — пробуем разделить по спикерам через окна
-    LONG_SEGMENT_THRESHOLD = 5.0
-
     def _process_segment(self, segment: SpeechSegment) -> None:
         """Транскрибирует и диаризирует один сегмент."""
         if not self._running:
@@ -344,104 +340,22 @@ class Pipeline:
         if result is None:
             return
 
-        # Определяем источник аудио
-        source = ""
-        if self._source_monitor:
-            source = self._source_monitor.get_active_source_label()
-
-        duration = segment.end_time - segment.start_time
-
-        # Длинный сегмент + есть 2+ спикера + есть word timestamps → оконное разделение
-        if (duration >= self.LONG_SEGMENT_THRESHOLD
-                and self._diarizer.speaker_count >= 2
-                and result.words):
-            self._process_long_segment(segment, result, source)
-        else:
-            # Обычная диаризация (создаёт спикеров)
-            speaker = self._diarizer.identify(
-                audio=segment.audio,
-                sample_rate=segment.sample_rate,
-            )
-            speaker_segment = SpeakerSegment(
-                text=result.text,
-                speaker=speaker,
-                start_time=result.start_time,
-                end_time=result.end_time,
-                language=result.language,
-                confidence=result.confidence,
-                source=source,
-            )
-            self._output.add_segment(speaker_segment)
-
-    def _process_long_segment(self, segment, result, source: str) -> None:
-        """Длинный сегмент — разбиваем по спикерам через окна."""
-        # Получаем спикеров по окнам (только существующие, без создания новых)
-        speaker_windows = self._diarizer.assign_windowed(
+        # Диаризация: source monitor + pitch/energy
+        speaker = self._diarizer.identify(
             audio=segment.audio,
             sample_rate=segment.sample_rate,
+            timestamp=segment.start_time,
         )
 
-        # Один спикер — выводим как обычно
-        speakers_set = set(w[2] for w in speaker_windows)
-        if len(speakers_set) == 1:
-            speaker_segment = SpeakerSegment(
-                text=result.text,
-                speaker=speaker_windows[0][2],
-                start_time=result.start_time,
-                end_time=result.end_time,
-                language=result.language,
-                confidence=result.confidence,
-                source=source,
-            )
-            self._output.add_segment(speaker_segment)
-            return
-
-        # Несколько спикеров — разрезаем текст по word timestamps
-        words = result.words
-        if not words:
-            return
-
-        def get_speaker_for_time(t):
-            for w_start, w_end, spk in speaker_windows:
-                if w_start <= t < w_end:
-                    return spk
-            return speaker_windows[-1][2]
-
-        # Группируем слова по спикеру
-        groups = []
-        cur_spk = None
-        cur_words = []
-        cur_start = 0.0
-
-        for w in words:
-            spk = get_speaker_for_time(w.start)
-            if spk != cur_spk:
-                if cur_words and cur_spk:
-                    text = " ".join(cw.word for cw in cur_words)
-                    groups.append((cur_spk, text, cur_start, cur_words[-1].end))
-                cur_spk = spk
-                cur_words = [w]
-                cur_start = w.start
-            else:
-                cur_words.append(w)
-
-        if cur_words and cur_spk:
-            text = " ".join(cw.word for cw in cur_words)
-            groups.append((cur_spk, text, cur_start, cur_words[-1].end))
-
-        for spk, text, g_start, g_end in groups:
-            if not text.strip():
-                continue
-            speaker_segment = SpeakerSegment(
-                text=text.strip(),
-                speaker=spk,
-                start_time=segment.start_time + g_start,
-                end_time=segment.start_time + g_end,
-                language=result.language,
-                confidence=result.confidence,
-                source=source,
-            )
-            self._output.add_segment(speaker_segment)
+        speaker_segment = SpeakerSegment(
+            text=result.text,
+            speaker=speaker,
+            start_time=result.start_time,
+            end_time=result.end_time,
+            language=result.language,
+            confidence=result.confidence,
+        )
+        self._output.add_segment(speaker_segment)
 
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:
