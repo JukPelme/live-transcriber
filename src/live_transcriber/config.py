@@ -23,7 +23,6 @@ class VADConfig:
     threshold: float = 0.5
     min_speech_s: float = 0.3
     silence_s: float = 0.6
-    max_speech_s: float = 3.0
 
 
 @dataclass

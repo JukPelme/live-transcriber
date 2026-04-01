@@ -19,8 +19,6 @@ vad:
   min_speech_s: 0.3
   # Пауза (сек) после которой сегмент считается завершённым
   silence_s: 0.5
-  # Максимальная длительность сегмента (сек) — принудительно режет
-  max_speech_s: 5.0
 
 transcription:
   # Модель faster-whisper: tiny, base, small, medium, large-v3
