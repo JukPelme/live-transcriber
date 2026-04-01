@@ -36,10 +36,10 @@ class TranscriptionConfig:
 
 @dataclass
 class DiarizationConfig:
-    embedding_model: str = "pyannote/embedding"
-    hf_token: Optional[str] = None
-    similarity_threshold: float = 0.65
-    max_speakers: int = 0
+    pitch_threshold: float = 0.15
+    energy_weight: float = 0.3
+    max_speakers: int = 10
+    memory_s: float = 300.0
 
 
 @dataclass
@@ -84,10 +84,6 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         output=_merge(OutputConfig, raw.get("output")),
     )
 
-    # HF_TOKEN из окружения (приоритет над конфигом)
-    env_token = os.environ.get("HF_TOKEN")
-    if env_token:
-        cfg.diarization.hf_token = env_token
 
     # auto device -> cuda/cpu
     if cfg.transcription.device == "auto":

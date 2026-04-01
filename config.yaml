@@ -33,15 +33,14 @@ transcription:
   beam_size: 5
 
 diarization:
-  # Модель эмбеддингов pyannote
-  embedding_model: "pyannote/embedding"
-  # HuggingFace token (для загрузки gated-моделей pyannote)
-  # Лучше задать через переменную окружения HF_TOKEN
-  hf_token: null
-  # Порог косинусного расстояния для определения нового спикера
-  similarity_threshold: 0.55
-  # Максимальное число спикеров (0 = без ограничения)
+  # Порог расстояния по pitch для определения нового спикера (0.0-1.0)
+  pitch_threshold: 0.15
+  # Вес энергии при сравнении (0 = только pitch)
+  energy_weight: 0.3
+  # Максимальное число спикеров на источник
   max_speakers: 10
+  # Сколько секунд помнить спикера без активности
+  memory_s: 300.0
 
 output:
   # Директория для JSON-файлов
