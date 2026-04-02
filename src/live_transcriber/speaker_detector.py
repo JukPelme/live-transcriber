@@ -123,7 +123,7 @@ class SpeakerChangeDetector:
         self._mismatch_energies.append(energy)
 
         # Нужно 2+ несовпадения подряд для нового спикера
-        if self._mismatch_count < 2:
+        if self._mismatch_count < 3:
             # Пока не подтвердилось — возвращаем ближайшего
             if best_id is not None:
                 return str(best_id)
@@ -135,12 +135,22 @@ class SpeakerChangeDetector:
             self._mismatch_energies.clear()
             return str(best_id)
 
-        # Создаём нового из усреднённых данных буфера
+        # Усредняем буферные данные
         avg_pitch = sum(self._mismatch_pitches) / len(self._mismatch_pitches)
         avg_energy = sum(self._mismatch_energies) / len(self._mismatch_energies)
         self._mismatch_count = 0
         self._mismatch_pitches.clear()
         self._mismatch_energies.clear()
+
+        # Защита от дубликатов: если новый pitch слишком близок
+        # к существующему спикеру — это та же персона с изменённой интонацией
+        for sid, profile in self._profiles.items():
+            if profile.pitch_distance(avg_pitch) < 0.25:
+                profile.update(avg_pitch, avg_energy)
+                self._last_seen[sid] = timestamp
+                self._current_speaker = sid
+                return str(sid)
+
         return self._create_speaker(avg_pitch, avg_energy, timestamp)
 
     def reset(self) -> None:
