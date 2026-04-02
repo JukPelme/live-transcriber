@@ -18,7 +18,7 @@ class SpeakerProfile:
     median_pitch: float  # Hz
     median_energy: float  # RMS
     segment_count: int = 0
-    _ema_alpha: float = 0.3
+    _ema_alpha: float = 0.15
 
     def update(self, pitch: float, energy: float) -> None:
         self.segment_count += 1
@@ -49,7 +49,7 @@ class SpeakerChangeDetector:
 
     def __init__(
         self,
-        pitch_threshold: float = 0.30,
+        pitch_threshold: float = 0.40,
         energy_weight: float = 0.3,
         max_speakers: int = 10,
         memory_s: float = 300.0,
@@ -99,6 +99,10 @@ class SpeakerChangeDetector:
             pd = profile.pitch_distance(pitch)
             ed = profile.energy_distance(energy)
             dist = pd + self.energy_weight * ed
+            # Sticky bias: текущий спикер получает бонус 30% к расстоянию
+            # Переключаемся только если другой ЯВНО ближе
+            if sid == self._current_speaker:
+                dist *= 0.7
             if dist < best_dist:
                 best_dist = dist
                 best_id = sid
