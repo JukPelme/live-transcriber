@@ -39,7 +39,7 @@ transcription:
 
 diarization:
   # Порог расстояния по pitch для определения нового спикера (0.0-1.0)
-  pitch_threshold: 0.15
+  pitch_threshold: 0.30
   # Вес энергии при сравнении (0 = только pitch)
   energy_weight: 0.3
   # Максимальное число спикеров на источник

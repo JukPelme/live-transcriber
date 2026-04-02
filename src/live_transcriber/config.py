@@ -39,7 +39,7 @@ class TranscriptionConfig:
 
 @dataclass
 class DiarizationConfig:
-    pitch_threshold: float = 0.15
+    pitch_threshold: float = 0.30
     energy_weight: float = 0.3
     max_speakers: int = 10
     memory_s: float = 300.0

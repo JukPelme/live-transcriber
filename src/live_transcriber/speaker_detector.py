@@ -49,7 +49,7 @@ class SpeakerChangeDetector:
 
     def __init__(
         self,
-        pitch_threshold: float = 0.15,
+        pitch_threshold: float = 0.30,
         energy_weight: float = 0.3,
         max_speakers: int = 10,
         memory_s: float = 300.0,
@@ -63,6 +63,10 @@ class SpeakerChangeDetector:
         self._last_seen: dict[int, float] = {}
         self._next_id = 1
         self._current_speaker: Optional[int] = None
+        # Буфер подтверждения: нужно 2 несовпадения подряд для нового спикера
+        self._mismatch_count: int = 0
+        self._mismatch_pitches: list[float] = []
+        self._mismatch_energies: list[float] = []
 
     def identify(
         self, audio: np.ndarray, sample_rate: int = 16000, timestamp: float = 0.0
@@ -104,22 +108,45 @@ class SpeakerChangeDetector:
             self._profiles[best_id].update(pitch, energy)
             self._last_seen[best_id] = timestamp
             self._current_speaker = best_id
+            self._mismatch_count = 0
+            self._mismatch_pitches.clear()
+            self._mismatch_energies.clear()
             return str(best_id)
+
+        # Не совпадает — копим подтверждение
+        self._mismatch_count += 1
+        self._mismatch_pitches.append(pitch)
+        self._mismatch_energies.append(energy)
+
+        # Нужно 2+ несовпадения подряд для нового спикера
+        if self._mismatch_count < 2:
+            # Пока не подтвердилось — возвращаем ближайшего
+            if best_id is not None:
+                return str(best_id)
 
         # Лимит спикеров — ближайший
         if len(self._profiles) >= self.max_speakers and best_id is not None:
-            self._profiles[best_id].update(pitch, energy)
-            self._last_seen[best_id] = timestamp
-            self._current_speaker = best_id
+            self._mismatch_count = 0
+            self._mismatch_pitches.clear()
+            self._mismatch_energies.clear()
             return str(best_id)
 
-        return self._create_speaker(pitch, energy, timestamp)
+        # Создаём нового из усреднённых данных буфера
+        avg_pitch = sum(self._mismatch_pitches) / len(self._mismatch_pitches)
+        avg_energy = sum(self._mismatch_energies) / len(self._mismatch_energies)
+        self._mismatch_count = 0
+        self._mismatch_pitches.clear()
+        self._mismatch_energies.clear()
+        return self._create_speaker(avg_pitch, avg_energy, timestamp)
 
     def reset(self) -> None:
         self._profiles.clear()
         self._last_seen.clear()
         self._next_id = 1
         self._current_speaker = None
+        self._mismatch_count = 0
+        self._mismatch_pitches.clear()
+        self._mismatch_energies.clear()
 
     def _create_speaker(self, pitch: float, energy: float, timestamp: float) -> str:
         sid = self._next_id
