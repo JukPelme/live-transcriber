@@ -41,14 +41,16 @@ class HybridDiarizer:
     def __init__(
         self,
         source_monitor: Optional[SourceMonitor] = None,
-        pitch_threshold: float = 0.15,
-        energy_weight: float = 0.3,
+        pitch_threshold: float = 0.30,
+        energy_weight: float = 0.2,
+        centroid_weight: float = 0.5,
         max_speakers: int = 10,
         memory_s: float = 300.0,
     ):
         self._source_monitor = source_monitor
         self._pitch_threshold = pitch_threshold
         self._energy_weight = energy_weight
+        self._centroid_weight = centroid_weight
         self._max_speakers = max_speakers
         self._memory_s = memory_s
 
@@ -110,6 +112,7 @@ class HybridDiarizer:
             self._detectors[source] = SpeakerChangeDetector(
                 pitch_threshold=self._pitch_threshold,
                 energy_weight=self._energy_weight,
+                centroid_weight=self._centroid_weight,
                 max_speakers=self._max_speakers,
                 memory_s=self._memory_s,
             )

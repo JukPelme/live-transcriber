@@ -119,6 +119,7 @@ class Pipeline:
             source_monitor=self._source_monitor,
             pitch_threshold=cfg.diarization.pitch_threshold,
             energy_weight=cfg.diarization.energy_weight,
+            centroid_weight=cfg.diarization.centroid_weight,
             max_speakers=cfg.diarization.max_speakers,
             memory_s=cfg.diarization.memory_s,
         )
