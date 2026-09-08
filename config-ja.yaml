@@ -1,0 +1,74 @@
+# ============================================================
+# Live Transcriber — пресет: японский стрим (Twitch) → русские субтитры
+# Запуск: live-transcriber -c config-ja.yaml
+# ============================================================
+
+audio:
+  device: null          # null = дефолтное устройство вывода (то, куда играет браузер)
+  sample_rate: 16000
+  channels: 1
+  block_ms: 30
+
+vad:
+  threshold: 0.2
+  min_speech_s: 0.3
+  # Короче пауза = быстрее выдача, но больше обрывков фраз. 0.4-0.6 для стримов
+  silence_s: 0.5
+  # Мягкая разрезка на 3с вместо 5с: японская фраза короче = меньше лаг перевода
+  soft_cut_s: 3.0
+  soft_cut_prob: 0.7
+  max_speech_s: 8.0
+
+transcription:
+  # turbo: в 2-3 раза быстрее large-v3, японский держит. Если качество не устроит — "large-v3"
+  model: "large-v3-turbo"
+  device: "auto"
+  compute_type: "float16"
+  language: "ja"
+  # 5 → 3: ускоряет декодирование, потеря качества незаметна на разговорной речи
+  beam_size: 3
+
+diarization:
+  # На стриме один голос — диаризация не критична, порог выше = меньше ложных спикеров
+  pitch_threshold: 0.45
+  energy_weight: 0.2
+  centroid_weight: 0.5
+  max_speakers: 3
+  memory_s: 300.0
+
+output:
+  dir: "./sessions"
+  filename_template: "stream_%Y%m%d_%H%M%S.json"
+  console: true
+  rich_console: true
+
+translation:
+  enabled: true
+  model: "facebook/nllb-200-distilled-600M"
+  src_lang: "ja"
+  tgt_lang: "ru"
+  device: "auto"
+  compute_type: "float16"
+  num_beams: 2
+  # Ники и термины со стримов わらび (Deadlock) — из tools/stream_translate.py
+  glossary:
+    "わらび": "Вараби"
+    "ミッドボス": "мидбосс"
+    "クロッくん": "Куро-сан"
+    "アスカナ": "Аскана"
+    "マサさん": "Маса-сан"
+    "ラウラウ": "Лаулау"
+    "アシタルテ": "Аситарте"
+    "ルナスーラル": "Луна-сан"
+    "あゆみれい": "Аюми"
+
+overlay:
+  enabled: true
+  lines: 3
+  font_size: 28
+  font: "Segoe UI"
+  show_original: true
+  fade_s: 8.0
+  position: "bottom"
+  margin_px: 80
+  width_ratio: 0.8

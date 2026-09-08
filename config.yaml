@@ -58,3 +58,31 @@ output:
   console: true
   # Цветной вывод (rich)
   rich_console: true
+
+translation:
+  # Перевод каждой реплики через NLLB-200 (прямая пара, без pivot через английский).
+  # Включить: enabled: true (или флаг --translate ja:ru). См. config-ja.yaml для стримов
+  enabled: false
+  model: "facebook/nllb-200-distilled-600M"
+  src_lang: "ja"
+  tgt_lang: "ru"
+  device: "auto"
+  compute_type: "float16"
+  # Лучи декодера: 1 = быстрее, 4 = точнее. 2 — баланс для live
+  num_beams: 2
+  # Подмены ДО перевода (ники, игровые термины): NLLB копирует кириллицу как есть
+  glossary: {}
+
+overlay:
+  # Субтитры поверх всех окон (tkinter, без зависимостей). Флаги --overlay / --no-overlay
+  enabled: false
+  lines: 3
+  font_size: 28
+  font: "Segoe UI"
+  # Оригинал мелким шрифтом над переводом (для учёбы)
+  show_original: true
+  # Через сколько секунд без новых реплик строки гаснут. 0 = не гасить
+  fade_s: 8.0
+  position: "bottom"
+  margin_px: 80
+  width_ratio: 0.8

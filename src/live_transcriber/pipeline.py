@@ -16,7 +16,9 @@ from .audio_capture import AudioCapture, find_loopback_device, list_devices
 from .config import AppConfig
 from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
+from .overlay import SubtitleOverlay
 from .transcriber import WhisperTranscriber, TranscriptionResult
+from .translator import NLLBTranslator
 from .vad import SileroVAD, SpeechSegment
 from .source_monitor import SourceMonitor
 
@@ -36,12 +38,13 @@ def _suppress_warnings() -> None:
 
 
 class Pipeline:
-    """Realtime pipeline: Capture → VAD → Whisper → Diarization → Output.
+    """Realtime pipeline: Capture → VAD → Whisper → [NLLB] → Diarization → Output/[Overlay].
 
     Архитектура:
     - Основной поток: аудио захват (sounddevice callback)
     - VAD поток: обрабатывает фреймы, формирует сегменты речи
-    - Worker поток: транскрибация + диаризация (GPU-bound)
+    - Worker поток: транскрибация + перевод + диаризация (GPU-bound)
+    - Overlay поток: tkinter-окно с субтитрами (если включён)
     """
 
     def __init__(self, config: AppConfig, debug: bool = False):
@@ -60,6 +63,8 @@ class Pipeline:
         self._transcriber: Optional[WhisperTranscriber] = None
         self._diarizer: Optional[HybridDiarizer] = None
         self._output: Optional[SessionOutput] = None
+        self._translator: Optional[NLLBTranslator] = None
+        self._overlay: Optional[SubtitleOverlay] = None
 
         # Потоки
         self._vad_thread: Optional[threading.Thread] = None
@@ -108,6 +113,36 @@ class Pipeline:
             beam_size=cfg.transcription.beam_size,
         )
         self._transcriber.load()
+
+        # 2b. Перевод (NLLB) — грузим сразу, чтобы первая реплика не ждала модель
+        if cfg.translation.enabled:
+            self._print_status(f"Загрузка переводчика {cfg.translation.model} "
+                               f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
+            self._translator = NLLBTranslator(
+                model_name=cfg.translation.model,
+                src_lang=cfg.translation.src_lang,
+                tgt_lang=cfg.translation.tgt_lang,
+                device=cfg.translation.device,
+                compute_type=cfg.translation.compute_type,
+                num_beams=cfg.translation.num_beams,
+                glossary=cfg.translation.glossary,
+            )
+            self._translator.load()
+
+        # 2c. Оверлей субтитров
+        if cfg.overlay.enabled:
+            self._overlay = SubtitleOverlay(
+                lines=cfg.overlay.lines,
+                font_size=cfg.overlay.font_size,
+                font=cfg.overlay.font,
+                show_original=cfg.overlay.show_original,
+                fade_s=cfg.overlay.fade_s,
+                position=cfg.overlay.position,
+                margin_px=cfg.overlay.margin_px,
+                width_ratio=cfg.overlay.width_ratio,
+            )
+            self._overlay.start()
+            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ"))
 
         # 3. Мониторинг источников
         self._source_monitor = SourceMonitor(poll_interval=1.0)
@@ -177,6 +212,9 @@ class Pipeline:
         # Останавливаем монитор источников
         if self._source_monitor:
             self._source_monitor.stop()
+
+        if self._overlay:
+            self._overlay.stop()
 
         # Ждём потоки с коротким таймаутом
         for t in [self._vad_thread, self._worker_thread]:
@@ -351,6 +389,15 @@ class Pipeline:
             timestamp=segment.start_time,
         )
 
+        # Перевод: ошибка переводчика не должна ронять транскрибацию
+        translation = ""
+        if self._translator is not None:
+            try:
+                translation = self._translator.translate(result.text)
+            except Exception as e:  # noqa: BLE001
+                if self._debug:
+                    self._print_status(f"  MT error: {e}")
+
         speaker_segment = SpeakerSegment(
             text=result.text,
             speaker=speaker,
@@ -358,8 +405,12 @@ class Pipeline:
             end_time=result.end_time,
             language=result.language,
             confidence=result.confidence,
+            translation=translation if translation != result.text else "",
         )
         self._output.add_segment(speaker_segment)
+
+        if self._overlay is not None and self._overlay.alive:
+            self._overlay.push(speaker_segment.translation or result.text, result.text)
 
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:

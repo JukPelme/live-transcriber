@@ -58,6 +58,23 @@ def main() -> None:
         help="Язык транскрибации (ru/en/auto)",
     )
     parser.add_argument(
+        "--translate",
+        type=str,
+        default=None,
+        metavar="SRC:TGT",
+        help="Включить перевод, например ja:ru (NLLB-200). Переопределяет config",
+    )
+    parser.add_argument(
+        "--overlay",
+        action="store_true",
+        help="Показывать субтитры оверлеем поверх всех окон",
+    )
+    parser.add_argument(
+        "--no-overlay",
+        action="store_true",
+        help="Выключить оверлей, даже если включён в config",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Показывать уровень аудио и диагностику VAD",
@@ -101,15 +118,34 @@ def main() -> None:
         config.transcription.model = args.model
     if args.language:
         config.transcription.language = args.language
+    if args.translate:
+        src, _, tgt = args.translate.partition(":")
+        if not src or not tgt:
+            print("--translate ждёт формат SRC:TGT, например ja:ru", file=sys.stderr)
+            sys.exit(2)
+        config.translation.enabled = True
+        config.translation.src_lang = src
+        config.translation.tgt_lang = tgt
+        # Whisper должен слушать язык источника, иначе переводить нечего
+        if config.transcription.language != src:
+            config.transcription.language = src
+    if args.overlay:
+        config.overlay.enabled = True
+    if args.no_overlay:
+        config.overlay.enabled = False
 
     # Запуск
     print("=" * 60)
-    print("  Live Transcriber v0.1.0")
+    print("  Live Transcriber v0.2.0")
     print("=" * 60)
     print(f"  Модель:  {config.transcription.model}")
     print(f"  Язык:    {config.transcription.language}")
     print(f"  GPU:     {config.transcription.device}")
     print(f"  VAD:     threshold={config.vad.threshold}, silence={config.vad.silence_s}s")
+    if config.translation.enabled:
+        print(f"  Перевод: {config.translation.src_lang}→{config.translation.tgt_lang} "
+              f"({config.translation.model.split('/')[-1]})")
+    print(f"  Оверлей: {'вкл' if config.overlay.enabled else 'выкл'}")
     print("=" * 60)
 
     pipeline = Pipeline(config, debug=args.debug)

@@ -24,6 +24,15 @@ HALLUCINATION_PATTERNS = [
     r"[Мм]узыка",
     r"^\.\.\.$",
     r"^\.+$",
+    # Японские галлюцинации Whisper (концовки YouTube-роликов из обучающих данных)
+    r"ご視聴ありがとうございました",
+    r"ご視聴ありがとうございます",
+    r"チャンネル登録",
+    r"高評価",
+    r"最後まで(ご覧|見て)(いただき|くださり|くれて)",
+    r"字幕",
+    r"^おやすみなさい[。！]?$",
+    r"^おしまい[。]?$",
 ]
 
 # Минимальный порог уверенности (ниже = скорее всего галлюцинация)
@@ -136,11 +145,15 @@ class WhisperTranscriber:
 
     @staticmethod
     def _is_repetition(text: str) -> bool:
-        """Детектит бессмысленные повторы ('да да да да')."""
+        """Детектит бессмысленные повторы ('да да да да', 'ああああああ')."""
         words = text.lower().split()
-        if len(words) < 3:
-            return False
-        unique = set(words)
-        if len(unique) == 1 and len(words) >= 3:
+        if len(words) >= 3 and len(set(words)) == 1:
             return True
+        # Японский без пробелов: один символ/биграмма повторяется почти всю строку
+        compact = text.replace(" ", "")
+        if len(compact) >= 8:
+            for n in (1, 2, 3):
+                unit = compact[:n]
+                if unit * (len(compact) // n) == compact[: n * (len(compact) // n)] and len(compact) // n >= 4:
+                    return True
         return False

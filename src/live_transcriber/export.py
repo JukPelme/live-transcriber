@@ -65,7 +65,12 @@ def export_txt(json_path: str, output_path: str | None = None) -> str:
             ts = format_time(item["start"])
             speaker = item["speaker"]
             text = item["text"]
-            lines.append(f"[{ts}] {speaker}: {text}")
+            tr = item.get("translation")
+            if tr:
+                lines.append(f"[{ts}] {speaker}: {tr}")
+                lines.append(f"        {text}")
+            else:
+                lines.append(f"[{ts}] {speaker}: {text}")
         elif event_type == "marker":
             ts = format_time(item["time"])
             label = item.get("label", "")
@@ -88,8 +93,13 @@ def export_txt(json_path: str, output_path: str | None = None) -> str:
     return output_path
 
 
-def export_srt(json_path: str, output_path: str | None = None) -> str:
-    """Экспорт в SRT (субтитры). Можно открыть в видеоплеере."""
+def export_srt(json_path: str, output_path: str | None = None,
+               with_original: bool = False) -> str:
+    """Экспорт в SRT (субтитры). Можно открыть в видеоплеере.
+
+    Если у сегментов есть перевод — в субтитры идёт он; оригинал добавляется
+    второй строкой курсивом только при with_original=True.
+    """
     data = load_session(json_path)
 
     lines = []
@@ -98,9 +108,13 @@ def export_srt(json_path: str, output_path: str | None = None) -> str:
         end = format_srt_time(seg.get("end", 0))
         speaker = seg.get("speaker", "")
         text = seg.get("text", "")
+        tr = seg.get("translation")
+        body = f"[{speaker}] {tr}" if tr else f"[{speaker}] {text}"
+        if tr and with_original:
+            body += f"\n<i>{text}</i>"
         lines.append(str(i))
         lines.append(f"{start} --> {end}")
-        lines.append(f"[{speaker}] {text}")
+        lines.append(body)
         lines.append("")
 
     srt_text = "\n".join(lines)

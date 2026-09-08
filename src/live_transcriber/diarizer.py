@@ -28,6 +28,7 @@ class SpeakerSegment:
     language: str = ""
     confidence: float = 0.0
     source: str = ""
+    translation: str = ""  # перевод text (пусто, если перевод выключен)
 
 
 class HybridDiarizer:

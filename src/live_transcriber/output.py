@@ -57,6 +57,8 @@ class SessionOutput:
         }
         if segment.source:
             entry["source"] = segment.source
+        if segment.translation:
+            entry["translation"] = segment.translation
         self._segments.append(entry)
 
         # Консольный вывод
@@ -86,11 +88,18 @@ class SessionOutput:
         if self.use_rich and self._rich_console:
             color = self._get_speaker_color(seg.speaker)
             source_part = f"[dim white]{source_tag}[/dim white]" if seg.source else ""
-            self._rich_console.print(
-                f"[bold {color}][{ts}]{source_part} {seg.speaker}[/bold {color}]: {seg.text}"
-            )
+            head = f"[bold {color}][{ts}]{source_part} {seg.speaker}[/bold {color}]"
+            if seg.translation:
+                # Перевод — главное, оригинал тусклым для сверки/учёбы
+                self._rich_console.print(f"{head}: [bold white]{seg.translation}[/bold white]")
+                self._rich_console.print(f"        [dim]{seg.text}[/dim]")
+            else:
+                self._rich_console.print(f"{head}: {seg.text}")
         else:
-            print(f"{label}: {seg.text}")
+            if seg.translation:
+                print(f"{label}: {seg.translation}\n        {seg.text}")
+            else:
+                print(f"{label}: {seg.text}")
 
     def _get_speaker_color(self, speaker: str) -> str:
         if speaker not in self._speaker_colors:

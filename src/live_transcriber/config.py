@@ -55,12 +55,44 @@ class OutputConfig:
 
 
 @dataclass
+class TranslationConfig:
+    enabled: bool = False
+    model: str = "facebook/nllb-200-distilled-600M"
+    src_lang: str = "ja"
+    tgt_lang: str = "ru"
+    device: str = "auto"
+    compute_type: str = "float16"
+    num_beams: int = 2
+    # Подмены ДО перевода: ники, термины игры. {"わらび": "Вараби"}
+    glossary: dict = field(default_factory=dict)
+
+
+@dataclass
+class OverlayConfig:
+    enabled: bool = False
+    lines: int = 3
+    font_size: int = 28
+    font: str = "Segoe UI"
+    # Показывать японский оригинал мелким шрифтом над переводом
+    show_original: bool = True
+    # Сколько секунд строка живёт без новых реплик, потом гаснет. 0 = не гасить
+    fade_s: float = 8.0
+    # Позиция: "bottom" | "top"
+    position: str = "bottom"
+    # Отступ от края экрана (px) и ширина окна в долях экрана
+    margin_px: int = 80
+    width_ratio: float = 0.8
+
+
+@dataclass
 class AppConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     vad: VADConfig = field(default_factory=VADConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     diarization: DiarizationConfig = field(default_factory=DiarizationConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
+    translation: TranslationConfig = field(default_factory=TranslationConfig)
+    overlay: OverlayConfig = field(default_factory=OverlayConfig)
 
 
 def _merge(dc_class, data: dict):
@@ -86,15 +118,21 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         transcription=_merge(TranscriptionConfig, raw.get("transcription")),
         diarization=_merge(DiarizationConfig, raw.get("diarization")),
         output=_merge(OutputConfig, raw.get("output")),
+        translation=_merge(TranslationConfig, raw.get("translation")),
+        overlay=_merge(OverlayConfig, raw.get("overlay")),
     )
 
 
     # auto device -> cuda/cpu
-    if cfg.transcription.device == "auto":
+    if "auto" in (cfg.transcription.device, cfg.translation.device):
         try:
             import torch
-            cfg.transcription.device = "cuda" if torch.cuda.is_available() else "cpu"
+            resolved = "cuda" if torch.cuda.is_available() else "cpu"
         except ImportError:
-            cfg.transcription.device = "cpu"
+            resolved = "cpu"
+        if cfg.transcription.device == "auto":
+            cfg.transcription.device = resolved
+        if cfg.translation.device == "auto":
+            cfg.translation.device = resolved
 
     return cfg
