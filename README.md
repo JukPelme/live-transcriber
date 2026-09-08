@@ -52,7 +52,8 @@ python -m venv .venv
 source .venv/bin/activate
 
 # Установить PyTorch с CUDA
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+# RTX 50xx (Blackwell) — нужен cu128, cu121 ядра не соберёт
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 # Установить проект
 pip install -e .
