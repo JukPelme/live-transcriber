@@ -108,17 +108,17 @@ class SubtitleOverlay:
         frame = tk.Frame(root, bg=_TRANSPARENT)
         frame.pack(side="bottom" if self.position == "bottom" else "top", fill="x")
 
-        # Текст с «обводкой»: подложка чёрным + белый текст поверх, чтобы читалось на любом видео
+        # Подложка чёрным ТОЛЬКО под текстом (без fill="x"), иначе плашка во весь экран закрывает стрим
         for _ in range(self.max_lines):
             if self.show_original:
                 lo = tk.Label(frame, text="", font=small, fg="#bbbbbb", bg="#000000",
-                              wraplength=width - 40, justify="center")
-                lo.pack(fill="x", padx=10)
+                              wraplength=width - 40, justify="center", padx=8, pady=1)
+                lo.pack(anchor="center")
             else:
                 lo = None
             lt = tk.Label(frame, text="", font=big, fg="#ffffff", bg="#000000",
-                          wraplength=width - 40, justify="center")
-            lt.pack(fill="x", padx=10, pady=(0, 6))
+                          wraplength=width - 40, justify="center", padx=12, pady=2)
+            lt.pack(anchor="center", pady=(0, 6))
             self._labels.append((lo, lt))
         self._hide_all()
 

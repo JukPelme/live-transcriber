@@ -101,6 +101,18 @@ class NLLBTranslator:
         ).to(self.device).eval()
         self._tgt_token_id = self._tokenizer.convert_tokens_to_ids(self.tgt_lang)
 
+        # В generation_config NLLB зашит max_length=200; вместе с нашим max_new_tokens
+        # transformers на каждый вызов пишет предупреждение. Сбрасываем в дефолт (20) —
+        # лимит всё равно задаёт max_new_tokens.
+        gen_cfg = getattr(self._model, "generation_config", None)
+        if gen_cfg is not None:
+            gen_cfg.max_length = 20
+        try:
+            from transformers.utils import logging as hf_logging
+            hf_logging.set_verbosity_error()
+        except Exception:  # noqa: BLE001
+            pass
+
     @property
     def loaded(self) -> bool:
         return self._model is not None
