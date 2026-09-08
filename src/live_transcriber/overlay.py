@@ -36,7 +36,14 @@ class SubtitleOverlay:
     def __init__(self, lines: int = 3, font_size: int = 28, font: str = "Segoe UI",
                  show_original: bool = True, fade_s: float = 8.0,
                  position: str = "bottom", margin_px: int = 80,
-                 width_ratio: float = 0.8, state_file: str | None = STATE_FILE):
+                 width_ratio: float = 0.8, state_file: str | None = STATE_FILE,
+                 master=None):
+        """
+        master — окно tkinter приложения. Если задано, оверлей создаётся как Toplevel
+        в GUI-потоке приложения (один Tk на процесс). Если None — свой Tk в своём потоке
+        (консольный режим).
+        """
+        self._master = master
         self.max_lines = max(1, lines)
         self.font_size = font_size
         self.font = font
@@ -67,6 +74,20 @@ class SubtitleOverlay:
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
+        if self._master is not None:
+            # Строим окно в GUI-потоке приложения; start() могут звать из worker-потока
+            def _setup_in_gui():
+                try:
+                    self._setup(self._master)
+                finally:
+                    self._ready.set()
+            try:
+                self._master.after(0, _setup_in_gui)
+            except Exception as e:  # noqa: BLE001
+                print(f"[overlay] master недоступен: {e}", file=sys.stderr)
+                self._ready.set()
+            self._ready.wait(timeout=5.0)
+            return
         self._thread = threading.Thread(target=self._run, daemon=True, name="overlay")
         self._thread.start()
         # tkinter может не подняться (нет дисплея) — не блокируем пайплайн
@@ -79,6 +100,9 @@ class SubtitleOverlay:
     def stop(self) -> None:
         self._stopping = True
         self._queue.put(None)
+        if self._master is not None:
+            # Окно уничтожит _tick в GUI-потоке при следующем тике
+            return
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
@@ -131,6 +155,23 @@ class SubtitleOverlay:
             self._ready.set()
             return
 
+        self._setup(root)
+        self._ready.set()
+        try:
+            root.mainloop()
+        finally:
+            self._root = None
+
+    def _setup(self, root_or_master) -> None:
+        """Строит окно оверлея. root_or_master — свой Tk() или окно приложения (тогда Toplevel)."""
+        import tkinter as tk
+        import tkinter.font as tkfont
+
+        if self._master is not None:
+            root = tk.Toplevel(root_or_master)
+        else:
+            root = root_or_master
+
         self._tk = tk
         self._root = root
         root.overrideredirect(True)          # без рамки
@@ -162,13 +203,7 @@ class SubtitleOverlay:
         self._build_labels()
         self._apply_geometry(initial=True)
         self._build_menu()
-
-        self._ready.set()
         root.after(100, self._tick)
-        try:
-            root.mainloop()
-        finally:
-            self._root = None
 
     def _small_size(self) -> int:
         return max(10, int(self.font_size * 0.55))
@@ -340,6 +375,7 @@ class SubtitleOverlay:
                 self._root.destroy()
             except Exception:  # noqa: BLE001
                 pass
+            self._root = None
             return
 
         changed = False

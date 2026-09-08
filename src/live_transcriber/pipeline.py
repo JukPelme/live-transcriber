@@ -47,11 +47,23 @@ class Pipeline:
     - Overlay поток: tkinter-окно с субтитрами (если включён)
     """
 
-    def __init__(self, config: AppConfig, debug: bool = False):
+    def __init__(self, config: AppConfig, debug: bool = False,
+                 on_segment=None, on_status=None, keyboard: bool = True,
+                 overlay: Optional[SubtitleOverlay] = None):
+        """
+        on_segment(SpeakerSegment) — колбэк для GUI на каждую реплику (из worker-потока).
+        on_status(str) — колбэк для статусных сообщений (загрузка моделей, ошибки).
+        keyboard — читать клавиши из консоли (False для GUI без консоли).
+        overlay — готовый экземпляр оверлея (GUI создаёт его с master=окно приложения).
+        """
+        self._external_overlay = overlay
         self.config = config
         self._running = False
         self._paused = False
         self._debug = debug
+        self._on_segment = on_segment
+        self._on_status = on_status
+        self._keyboard = keyboard
 
         # Очереди между потоками
         self._audio_queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=500)
@@ -130,7 +142,11 @@ class Pipeline:
             self._translator.load()
 
         # 2c. Оверлей субтитров
-        if cfg.overlay.enabled:
+        if cfg.overlay.enabled and self._external_overlay is not None:
+            self._overlay = self._external_overlay
+            self._overlay.start()
+            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ"))
+        elif cfg.overlay.enabled:
             self._overlay = SubtitleOverlay(
                 lines=cfg.overlay.lines,
                 font_size=cfg.overlay.font_size,
@@ -175,7 +191,8 @@ class Pipeline:
         self._keyboard_thread = threading.Thread(target=self._keyboard_loop, daemon=True, name="keyboard")
         self._vad_thread.start()
         self._worker_thread.start()
-        self._keyboard_thread.start()
+        if self._keyboard:
+            self._keyboard_thread.start()
 
         # 6. Запуск захвата
         self._capture.start()
@@ -419,6 +436,12 @@ class Pipeline:
         if self._overlay is not None and self._overlay.alive:
             self._overlay.push(speaker_segment.translation or result.text, result.text)
 
+        if self._on_segment is not None:
+            try:
+                self._on_segment(speaker_segment)
+            except Exception:  # noqa: BLE001
+                pass
+
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:
         """Очищает очередь."""
@@ -428,9 +451,23 @@ class Pipeline:
             except queue.Empty:
                 break
 
+    def toggle_overlay(self) -> None:
+        """Показать/скрыть оверлей (для GUI)."""
+        if self._overlay is not None:
+            self._overlay.toggle_visible()
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
     def _print_status(self, msg: str) -> None:
-        """Печатает статусное сообщение."""
+        """Печатает статусное сообщение (консоль и/или GUI-колбэк)."""
+        if self._on_status is not None:
+            try:
+                self._on_status(msg.strip())
+            except Exception:  # noqa: BLE001
+                pass
         if self._output and self._output._rich_console:
             self._output._rich_console.print(f"[dim]{msg}[/dim]")
-        else:
+        elif self.config.output.console:
             print(msg)

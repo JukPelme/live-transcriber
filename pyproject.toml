@@ -26,6 +26,9 @@ dependencies = [
 [project.scripts]
 live-transcriber = "live_transcriber.cli:main"
 
+[project.gui-scripts]
+live-transcriber-app = "live_transcriber.app:main"
+
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
