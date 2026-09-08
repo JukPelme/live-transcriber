@@ -179,7 +179,10 @@ class Pipeline:
 
         # 6. Запуск захвата
         self._capture.start()
-        self._print_status("Запущено! Клавиши: [Q] выход  [P] пауза  [M] маркер\n")
+        keys = "[Q] выход  [P] пауза  [M] маркер"
+        if self._overlay is not None:
+            keys += "  [O] показать/скрыть оверлей"
+        self._print_status(f"Запущено! Клавиши: {keys}\n")
 
     def stop(self) -> None:
         """Останавливает пайплайн. Не зависает."""
@@ -280,6 +283,8 @@ class Pipeline:
                             self.toggle_pause()
                         elif key == "m":
                             self.add_marker()
+                        elif key == "o" and self._overlay is not None:
+                            self._overlay.toggle_visible()
                     else:
                         self._stop_event.wait(timeout=0.1)
             else:
@@ -301,6 +306,8 @@ class Pipeline:
                                 self.toggle_pause()
                             elif key == "m":
                                 self.add_marker()
+                            elif key == "o" and self._overlay is not None:
+                                self._overlay.toggle_visible()
                 finally:
                     termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
         except Exception:

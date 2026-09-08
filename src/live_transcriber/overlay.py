@@ -3,28 +3,40 @@
 Отдельный поток с собственным mainloop; пайплайн шлёт строки через push().
 На Windows фон делается прозрачным через -transparentcolor, окно always-on-top.
 На Linux/macOS прозрачность зависит от композитора — окно просто чёрное.
+
+Управление мышью (курсор должен быть над текстом — прозрачные места клики пропускают):
+- ЛКМ + тянуть          — переместить
+- колесо                — размер шрифта
+- Ctrl + колесо         — ширина окна
+- ПКМ                   — меню: шрифт, строки, ширина, оригинал, сброс, скрыть
+- двойной клик          — показать/скрыть оригинал
+Всё запоминается в overlay_state.json рядом с config и переживает перезапуск.
 """
 
 from __future__ import annotations
 
+import json
 import queue
 import sys
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Optional
 
 # Цвет, который Windows вырежет как прозрачный. Не должен встречаться в тексте.
 _TRANSPARENT = "#010101"
+_BG = "#000000"
+STATE_FILE = "overlay_state.json"
 
 
 class SubtitleOverlay:
-    """Always-on-top окно с последними N репликами перевода."""
+    """Always-on-top окно с последними N репликами перевода. Перемещаемое и настраиваемое."""
 
     def __init__(self, lines: int = 3, font_size: int = 28, font: str = "Segoe UI",
                  show_original: bool = True, fade_s: float = 8.0,
                  position: str = "bottom", margin_px: int = 80,
-                 width_ratio: float = 0.8):
+                 width_ratio: float = 0.8, state_file: str | None = STATE_FILE):
         self.max_lines = max(1, lines)
         self.font_size = font_size
         self.font = font
@@ -33,6 +45,13 @@ class SubtitleOverlay:
         self.position = position
         self.margin_px = margin_px
         self.width_ratio = width_ratio
+        self.state_path = Path(state_file) if state_file else None
+
+        # Геометрия (заполняется в _run, может быть перекрыта сохранённым состоянием)
+        self._x: Optional[int] = None
+        self._y: Optional[int] = None
+        self._width: Optional[int] = None
+        self._hidden = False
 
         self._queue: queue.Queue = queue.Queue()
         self._items: deque[tuple[str, str, float]] = deque(maxlen=self.max_lines)
@@ -40,7 +59,11 @@ class SubtitleOverlay:
         self._ready = threading.Event()
         self._stopping = False
         self._root = None
+        self._frame = None
         self._labels: list = []
+        self._big = None
+        self._small = None
+        self._drag_origin: Optional[tuple[int, int, int, int]] = None
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
@@ -63,6 +86,34 @@ class SubtitleOverlay:
     def alive(self) -> bool:
         return self._root is not None and not self._stopping
 
+    # ------------------------------------------------------------ state io
+    def _load_state(self) -> None:
+        if not self.state_path or not self.state_path.exists():
+            return
+        try:
+            st = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return
+        self._x = st.get("x", self._x)
+        self._y = st.get("y", self._y)
+        self._width = st.get("width", self._width)
+        self.font_size = int(st.get("font_size", self.font_size))
+        self.max_lines = max(1, int(st.get("lines", self.max_lines)))
+        self.show_original = bool(st.get("show_original", self.show_original))
+
+    def _save_state(self) -> None:
+        if not self.state_path:
+            return
+        st = {
+            "x": self._x, "y": self._y, "width": self._width,
+            "font_size": self.font_size, "lines": self.max_lines,
+            "show_original": self.show_original,
+        }
+        try:
+            self.state_path.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
     # ------------------------------------------------------------- internal
     def _run(self) -> None:
         try:
@@ -80,6 +131,7 @@ class SubtitleOverlay:
             self._ready.set()
             return
 
+        self._tk = tk
         self._root = root
         root.overrideredirect(True)          # без рамки
         root.attributes("-topmost", True)    # поверх всех окон
@@ -93,34 +145,23 @@ class SubtitleOverlay:
                 pass
 
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        width = int(sw * self.width_ratio)
-        x = (sw - width) // 2
-        # Высота: на строку перевода + строку оригинала, с запасом на перенос
-        line_h = int(self.font_size * 1.6)
-        orig_h = int(self.font_size * 0.9) if self.show_original else 0
-        height = self.max_lines * (line_h * 2 + orig_h) + 20
-        y = sh - height - self.margin_px if self.position == "bottom" else self.margin_px
-        root.geometry(f"{width}x{height}+{x}+{y}")
+        self._screen = (sw, sh)
+        self._width = int(sw * self.width_ratio)
+        self._x = (sw - self._width) // 2
+        # Низ окна прижат к margin от края; верх пересчитывается от высоты
+        self._y = None
+        self._load_state()
+        if self._width is None or self._width < 200:
+            self._width = int(sw * self.width_ratio)
 
-        big = tkfont.Font(family=self.font, size=self.font_size, weight="bold")
-        small = tkfont.Font(family=self.font, size=max(10, int(self.font_size * 0.55)))
+        self._big = tkfont.Font(family=self.font, size=self.font_size, weight="bold")
+        self._small = tkfont.Font(family=self.font, size=self._small_size())
 
-        frame = tk.Frame(root, bg=_TRANSPARENT)
-        frame.pack(side="bottom" if self.position == "bottom" else "top", fill="x")
-
-        # Подложка чёрным ТОЛЬКО под текстом (без fill="x"), иначе плашка во весь экран закрывает стрим
-        for _ in range(self.max_lines):
-            if self.show_original:
-                lo = tk.Label(frame, text="", font=small, fg="#bbbbbb", bg="#000000",
-                              wraplength=width - 40, justify="center", padx=8, pady=1)
-                lo.pack(anchor="center")
-            else:
-                lo = None
-            lt = tk.Label(frame, text="", font=big, fg="#ffffff", bg="#000000",
-                          wraplength=width - 40, justify="center", padx=12, pady=2)
-            lt.pack(anchor="center", pady=(0, 6))
-            self._labels.append((lo, lt))
-        self._hide_all()
+        self._frame = tk.Frame(root, bg=_TRANSPARENT)
+        self._frame.pack(side="bottom" if self.position == "bottom" else "top", fill="x")
+        self._build_labels()
+        self._apply_geometry(initial=True)
+        self._build_menu()
 
         self._ready.set()
         root.after(100, self._tick)
@@ -129,6 +170,170 @@ class SubtitleOverlay:
         finally:
             self._root = None
 
+    def _small_size(self) -> int:
+        return max(10, int(self.font_size * 0.55))
+
+    def _height(self) -> int:
+        line_h = int(self.font_size * 1.6)
+        orig_h = int(self._small_size() * 1.5) if self.show_original else 0
+        return self.max_lines * (line_h * 2 + orig_h) + 20
+
+    def _apply_geometry(self, initial: bool = False) -> None:
+        sw, sh = self._screen
+        h = self._height()
+        if self._y is None:
+            self._y = (sh - h - self.margin_px) if self.position == "bottom" else self.margin_px
+        elif not initial and self.position == "bottom":
+            # При смене высоты держим нижний край на месте
+            self._y = self._bottom - h
+        self._bottom = self._y + h
+        self._x = max(-self._width + 100, min(self._x, sw - 100))
+        self._y = max(0, min(self._y, sh - 40))
+        self._root.geometry(f"{self._width}x{h}+{self._x}+{self._y}")
+        for lo, lt in self._labels:
+            lt.configure(wraplength=self._width - 40)
+            if lo is not None:
+                lo.configure(wraplength=self._width - 40)
+
+    def _build_labels(self) -> None:
+        tk = self._tk
+        for lo, lt in self._labels:
+            if lo is not None:
+                lo.destroy()
+            lt.destroy()
+        self._labels = []
+        self._items = deque(self._items, maxlen=self.max_lines)
+        # Подложка чёрным ТОЛЬКО под текстом (без fill="x"), иначе плашка во весь экран закрывает стрим
+        for _ in range(self.max_lines):
+            if self.show_original:
+                lo = tk.Label(self._frame, text="", font=self._small, fg="#bbbbbb", bg=_BG,
+                              wraplength=(self._width or 800) - 40, justify="center", padx=8, pady=1)
+                lo.pack(anchor="center")
+                self._bind_mouse(lo)
+            else:
+                lo = None
+            lt = tk.Label(self._frame, text="", font=self._big, fg="#ffffff", bg=_BG,
+                          wraplength=(self._width or 800) - 40, justify="center", padx=12, pady=2)
+            lt.pack(anchor="center", pady=(0, 6))
+            self._bind_mouse(lt)
+            self._labels.append((lo, lt))
+        self._render()
+
+    # ---------------------------------------------------------------- mouse
+    def _bind_mouse(self, w) -> None:
+        w.bind("<ButtonPress-1>", self._on_press)
+        w.bind("<B1-Motion>", self._on_drag)
+        w.bind("<ButtonRelease-1>", self._on_release)
+        w.bind("<Double-Button-1>", lambda e: self._toggle_original())
+        w.bind("<Button-3>", self._on_right_click)
+        # Windows/macOS: <MouseWheel>; Linux: Button-4/5
+        w.bind("<MouseWheel>", self._on_wheel)
+        w.bind("<Control-MouseWheel>", self._on_ctrl_wheel)
+        w.bind("<Button-4>", lambda e: self._change_font(+2))
+        w.bind("<Button-5>", lambda e: self._change_font(-2))
+        w.bind("<Control-Button-4>", lambda e: self._change_width(+80))
+        w.bind("<Control-Button-5>", lambda e: self._change_width(-80))
+        w.configure(cursor="fleur")
+
+    def _on_press(self, e) -> None:
+        self._drag_origin = (e.x_root, e.y_root, self._x, self._y)
+
+    def _on_drag(self, e) -> None:
+        if not self._drag_origin:
+            return
+        ox, oy, wx, wy = self._drag_origin
+        self._x = wx + (e.x_root - ox)
+        self._y = wy + (e.y_root - oy)
+        self._root.geometry(f"+{self._x}+{self._y}")
+
+    def _on_release(self, e) -> None:
+        if self._drag_origin:
+            self._drag_origin = None
+            self._bottom = self._y + self._height()
+            self._save_state()
+
+    def _on_wheel(self, e) -> None:
+        self._change_font(+2 if e.delta > 0 else -2)
+
+    def _on_ctrl_wheel(self, e) -> None:
+        self._change_width(+80 if e.delta > 0 else -80)
+
+    def _on_right_click(self, e) -> None:
+        try:
+            self._menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            self._menu.grab_release()
+
+    # --------------------------------------------------------------- edits
+    def _change_font(self, delta: int) -> None:
+        self.font_size = max(10, min(72, self.font_size + delta))
+        self._big.configure(size=self.font_size)
+        self._small.configure(size=self._small_size())
+        self._apply_geometry()
+        self._save_state()
+
+    def _change_width(self, delta: int) -> None:
+        sw, _ = self._screen
+        self._width = max(300, min(sw, self._width + delta))
+        self._apply_geometry()
+        self._save_state()
+
+    def _set_lines(self, n: int) -> None:
+        self.max_lines = max(1, min(6, n))
+        self._build_labels()
+        self._apply_geometry()
+        self._save_state()
+
+    def _toggle_original(self) -> None:
+        self.show_original = not self.show_original
+        self._build_labels()
+        self._apply_geometry()
+        self._save_state()
+
+    def _reset(self) -> None:
+        sw, sh = self._screen
+        self._width = int(sw * self.width_ratio)
+        self._x = (sw - self._width) // 2
+        self._y = None
+        self._apply_geometry(initial=True)
+        self._save_state()
+
+    def _toggle_hidden(self) -> None:
+        self._hidden = not self._hidden
+        if self._hidden:
+            self._root.withdraw()
+        else:
+            self._root.deiconify()
+            self._root.attributes("-topmost", True)
+
+    def _build_menu(self) -> None:
+        tk = self._tk
+        m = tk.Menu(self._root, tearoff=0)
+        m.add_command(label="Шрифт крупнее  (колесо ↑)", command=lambda: self._change_font(+2))
+        m.add_command(label="Шрифт мельче   (колесо ↓)", command=lambda: self._change_font(-2))
+        m.add_separator()
+        m.add_command(label="Шире   (Ctrl+колесо ↑)", command=lambda: self._change_width(+80))
+        m.add_command(label="Уже    (Ctrl+колесо ↓)", command=lambda: self._change_width(-80))
+        m.add_separator()
+        lines_menu = tk.Menu(m, tearoff=0)
+        for n in range(1, 7):
+            lines_menu.add_command(label=str(n), command=lambda n=n: self._set_lines(n))
+        m.add_cascade(label="Строк", menu=lines_menu)
+        m.add_command(label="Оригинал вкл/выкл  (двойной клик)", command=self._toggle_original)
+        m.add_separator()
+        m.add_command(label="Сбросить положение", command=self._reset)
+        m.add_command(label="Спрятать  (вернуть: клавиша O в консоли)", command=self._toggle_hidden)
+        self._menu = m
+
+    def toggle_visible(self) -> None:
+        """Показать/скрыть окно. Потокобезопасно: вызывается из keyboard-потока пайплайна."""
+        if self._root is not None:
+            try:
+                self._root.after(0, self._toggle_hidden)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------------------------------------------------------------- loop
     def _tick(self) -> None:
         if self._stopping:
             try:
@@ -179,8 +384,4 @@ class SubtitleOverlay:
             return
         label.configure(text=text)
         # Пустые лейблы делаем «прозрачными», чтобы не висел чёрный прямоугольник
-        label.configure(bg=_TRANSPARENT if not text else "#000000")
-
-    def _hide_all(self) -> None:
-        for lo, lt in self._labels:
-            self._set(lo, ""); self._set(lt, "")
+        label.configure(bg=_TRANSPARENT if not text else _BG)
