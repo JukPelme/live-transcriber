@@ -24,6 +24,22 @@ LANG_ALIASES = {
 # Реплики, которые переводить бессмысленно (междометия, смех). Пропускаем как есть.
 SKIP_RE = re.compile(r"^[\s\.\,\!\?、。！？…ー〜~wWｗ笑]*$")
 
+# Короткие реплики, на которых NMT дофантазирует («はい» → «Да, я знаю.»).
+# Переводим таблицей, минуя модель. Ключ — без знаков препинания.
+SHORT_MAP_JA_RU = {
+    "はい": "Да", "うん": "Ага", "ええ": "Да", "いや": "Нет", "いいえ": "Нет",
+    "そう": "Ну да", "そうそう": "Точно", "そうですね": "Да уж", "そうなんだ": "Вот как",
+    "なるほど": "Понятно", "まじ": "Серьёзно?", "マジで": "Серьёзно?", "やばい": "Жесть",
+    "ありがとう": "Спасибо", "ありがとうございます": "Спасибо", "ごめん": "Прости",
+    "すごい": "Круто", "えっ": "Э?", "え": "Э?", "あっ": "А!", "おっ": "О!",
+    "よし": "Так", "おけ": "Ок", "オッケー": "Ок", "OK": "Ок", "了解": "Понял",
+    "こんばんは": "Добрый вечер", "こんにちは": "Привет", "おつかれ": "Спасибо за стрим",
+    "お疲れ様": "Спасибо за стрим", "お疲れ様でした": "Спасибо за стрим",
+    "行くよ": "Иду", "行こう": "Погнали", "待って": "Подожди", "ちょっと待って": "Подожди-ка",
+    "死んだ": "Умерла", "やられた": "Убили", "きた": "Пришёл", "来た": "Пришёл",
+}
+_PUNCT_RE = re.compile(r"[\s\.\,\!\?、。！？…ー〜~]+$")
+
 # Границы предложений (яп. и лат. знаки). NLLB часто переводит только первое
 # предложение из нескольких, поэтому режем и переводим по одному.
 SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*")
@@ -60,6 +76,7 @@ class NLLBTranslator:
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, str] = OrderedDict()
         self._cache_size = cache_size
+        self._short_map = SHORT_MAP_JA_RU if (self.src_lang, self.tgt_lang) == ("jpn_Jpan", "rus_Cyrl") else {}
 
     # ------------------------------------------------------------------ load
     def load(self) -> None:
@@ -105,16 +122,24 @@ class NLLBTranslator:
         src = self._apply_glossary(text)
         sentences = [s for s in SENT_SPLIT_RE.split(src) if s and not SKIP_RE.match(s)]
         if len(sentences) <= 1:
-            with self._lock:
-                out = self._generate(src)
+            out = self._translate_one(src)
         else:
-            with self._lock:
-                out = " ".join(self._generate(s) for s in sentences)
+            out = " ".join(self._translate_one(s) for s in sentences)
 
         self._cache[text] = out
         if len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
         return out
+
+    def _translate_one(self, sentence: str) -> str:
+        """Одно предложение: таблица коротких реплик, иначе модель."""
+        key = _PUNCT_RE.sub("", sentence.strip())
+        short = self._short_map.get(key)
+        if short is not None:
+            tail = sentence.strip()[len(key):]
+            return short + ("!" if "！" in tail or "!" in tail else "?" if "？" in tail or "?" in tail else "")
+        with self._lock:
+            return self._generate(sentence)
 
     def _generate(self, text: str) -> str:
         import torch
