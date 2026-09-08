@@ -102,6 +102,42 @@ live-transcriber -c my_config.yaml
 
 При первом запуске модели загрузятся автоматически (~3 GB для large-v3).
 
+### Live-перевод стрима (японский → русский субтитрами)
+
+Пайплайн: WASAPI loopback → VAD → Whisper turbo (ja) → NLLB-200 (ja→ru напрямую) → оверлей поверх браузера.
+
+```bash
+# Пресет для японских Twitch-стримов: turbo-модель, перевод, оверлей, глоссарий ников
+live-transcriber -c config-ja.yaml
+
+# То же вручную поверх обычного конфига
+live-transcriber --language ja --translate ja:ru --overlay --model large-v3-turbo
+
+# Оверлей мешает — только консоль
+live-transcriber -c config-ja.yaml --no-overlay
+```
+
+Первый запуск скачает NLLB-200-distilled-600M (~2.4 ГБ) в кэш HuggingFace. VRAM: turbo ~6 ГБ + NLLB ~1.5 ГБ.
+
+Оверлей — окно tkinter поверх всех окон, прозрачный фон (Windows), последние 3 реплики: перевод крупно,
+оригинал мелко над ним (`overlay.show_original: false` — только перевод). Строки гаснут через `overlay.fade_s`.
+Окно без рамки: закрывается вместе с программой (Q в консоли).
+
+Лаг перевода = длина фразы (VAD режет по паузам) + ASR + MT. На RTX 5080 ожидаемо 1.5–4 с.
+Крутилки, если лаг велик: `vad.soft_cut_s` (3 → 2), `vad.silence_s` (0.5 → 0.4), `translation.num_beams` (2 → 1).
+Если качество перевода хромает: `num_beams: 4`, или модель `facebook/nllb-200-distilled-1.3B` (~5 ГБ VRAM).
+
+Глоссарий (`translation.glossary`) подменяет ники и термины в японском тексте ДО перевода — NLLB
+копирует кириллицу как есть. Пример в `config-ja.yaml`.
+
+Отладка на записи стрима без эфира:
+
+```bash
+python test_from_file.py stream.mp3 -c config-ja.yaml --no-overlay
+```
+
+В конце печатает среднее время ASR и MT на реплику — по нему видно, что тормозит.
+
 ### Тестирование из файла (без микрофона)
 
 ```bash
@@ -120,7 +156,10 @@ python test_from_file.py meeting.mp3 --realtime
 |----------|----------|--------------|
 | `audio.device` | Устройство вывода (подстрока) | null (дефолтное) |
 | `transcription.model` | Модель Whisper | large-v3 |
-| `transcription.language` | Язык (ru/en/auto) | ru |
+| `transcription.language` | Язык (ru/ja/en/auto) | ru |
+| `translation.enabled` | Перевод через NLLB-200 | false |
+| `translation.src_lang` / `tgt_lang` | Пара языков (ja/ru/en/ko/zh или код FLORES) | ja / ru |
+| `overlay.enabled` | Субтитры поверх всех окон | false |
 | `transcription.compute_type` | Точность (float16/int8) | float16 |
 | `vad.threshold` | Порог VAD (0.0–1.0) | 0.5 |
 | `vad.silence_s` | Пауза для завершения фразы | 0.6 |
@@ -166,13 +205,16 @@ VAD (Silero)
 Whisper (faster-whisper, GPU)
     │ transcribed text
     ▼
-Diarizer (pyannote embeddings + online clustering)
+NLLB-200 (опционально, translation.enabled)
+    │ text + translation
+    ▼
+Diarizer (source monitor + pitch/energy)
     │ speaker-labeled segments
     ▼
-Output (JSON file + console)
+Output (JSON file + console) ──▶ Overlay (tkinter, опционально)
 ```
 
-Три потока: capture (callback), VAD, worker (Whisper + diarization).
+Четыре потока: capture (callback), VAD, worker (Whisper + NLLB + diarization), overlay (tkinter mainloop).
 Связь через thread-safe очереди.
 
 Ядро отделено от CLI — к нему можно подключить GUI без переписывания.

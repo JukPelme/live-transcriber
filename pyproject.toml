@@ -1,7 +1,7 @@
 [project]
 name = "live-transcriber"
-version = "0.1.0"
-description = "Realtime audio transcription with speaker diarization"
+version = "0.2.0"
+description = "Realtime audio transcription with speaker diarization and live translation (NLLB-200)"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = {text = "MIT"}
@@ -15,6 +15,10 @@ dependencies = [
     "torchaudio>=2.1.0",
     "pyyaml>=6.0",
     "rich>=13.0.0",
+    # Перевод (NLLB-200). Без них работает только транскрибация
+    "transformers>=4.40.0",
+    "sentencepiece>=0.2.0",
+    "sacremoses>=0.1.1",
     "pycaw>=20230407; sys_platform=='win32'",
     "comtypes>=1.2.0; sys_platform=='win32'",
 ]

@@ -24,6 +24,10 @@ LANG_ALIASES = {
 # Реплики, которые переводить бессмысленно (междометия, смех). Пропускаем как есть.
 SKIP_RE = re.compile(r"^[\s\.\,\!\?、。！？…ー〜~wWｗ笑]*$")
 
+# Границы предложений (яп. и лат. знаки). NLLB часто переводит только первое
+# предложение из нескольких, поэтому режем и переводим по одному.
+SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*")
+
 
 def to_nllb_code(lang: str) -> str:
     return LANG_ALIASES.get(lang.lower(), lang)
@@ -99,8 +103,13 @@ class NLLBTranslator:
             return cached
 
         src = self._apply_glossary(text)
-        with self._lock:
-            out = self._generate(src)
+        sentences = [s for s in SENT_SPLIT_RE.split(src) if s and not SKIP_RE.match(s)]
+        if len(sentences) <= 1:
+            with self._lock:
+                out = self._generate(src)
+        else:
+            with self._lock:
+                out = " ".join(self._generate(s) for s in sentences)
 
         self._cache[text] = out
         if len(self._cache) > self._cache_size:

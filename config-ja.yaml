@@ -44,7 +44,9 @@ output:
 
 translation:
   enabled: true
-  model: "facebook/nllb-200-distilled-600M"
+  # 1.3B заметно точнее 600M на разговорной речи (глаголы, частицы), ~2.7 ГБ VRAM в fp16.
+  # Если VRAM впритык — "facebook/nllb-200-distilled-600M"
+  model: "facebook/nllb-200-distilled-1.3B"
   src_lang: "ja"
   tgt_lang: "ru"
   device: "auto"
