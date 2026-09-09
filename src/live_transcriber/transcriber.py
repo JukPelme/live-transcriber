@@ -70,6 +70,10 @@ class WhisperTranscriber:
         self.language = language
         self.beam_size = beam_size
         self.initial_prompt = initial_prompt or None
+        # Скользящий контекст: хвост предыдущей реплики подаётся в подсказку следующей.
+        # Whisper тогда реже рвёт слова на стыках сегментов и держит имена. Сброс — reset_context().
+        self.rolling_context = True
+        self._last_text: str = ""
         self._model = None
         self._hallucination_re = re.compile(
             "|".join(HALLUCINATION_PATTERNS), re.IGNORECASE
@@ -99,7 +103,7 @@ class WhisperTranscriber:
             beam_size=self.beam_size,
             vad_filter=False,
             word_timestamps=True,
-            initial_prompt=self.initial_prompt,
+            initial_prompt=self._build_prompt(),
         )
 
         texts = []
@@ -128,7 +132,13 @@ class WhisperTranscriber:
 
         # Фильтр галлюцинаций по паттернам
         if self._is_hallucination(full_text):
+            self._last_text = ""
             return None
+        # Эхо подсказки: whisper иногда переписывает контекст вместо аудио — не тащим дальше
+        if self._last_text and full_text in self._last_text:
+            self._last_text = ""
+            return None
+        self._last_text = full_text
 
         avg_confidence = (total_prob / count) if count > 0 else 0.0
 
@@ -144,6 +154,18 @@ class WhisperTranscriber:
     def _is_hallucination(self, text: str) -> bool:
         """Проверяет текст на известные галлюцинации."""
         return bool(self._hallucination_re.search(text))
+
+    def _build_prompt(self) -> Optional[str]:
+        """Имена/термины + хвост предыдущей реплики (≤80 символов). Лимит промпта whisper ~224 токена."""
+        parts = []
+        if self.initial_prompt:
+            parts.append(self.initial_prompt)
+        if self.rolling_context and self._last_text:
+            parts.append(self._last_text[-80:])
+        return " ".join(parts) if parts else None
+
+    def reset_context(self) -> None:
+        self._last_text = ""
 
     @staticmethod
     def _is_repetition(text: str) -> bool:
