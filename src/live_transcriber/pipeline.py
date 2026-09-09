@@ -459,12 +459,18 @@ class Pipeline:
                     self._finish_enroll()
             elif (self._profile is not None and self.config.speaker.enabled and emb is not None
                   and (segment.end_time - segment.start_time) >= self.config.speaker.min_check_s):
-                sim = self._profile.similarity_windows(self._embedder, segment.audio)
-                if sim < self._profile.threshold:
+                dur = segment.end_time - segment.start_time
+                kept, a, b, sim = self._profile.trim(self._embedder, segment.audio)
+                if kept is None:
                     self.dropped_segments += 1
-                    dur = segment.end_time - segment.start_time
                     self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {self._profile.threshold:.2f}")
                     return
+                cut = dur - (b - a)
+                if cut >= 0.8:
+                    # Обрезали чужой голос по краям: whisper получит только стримера
+                    self._print_status(f"· обрезано {cut:.1f}с чужого голоса из {dur:.1f}с")
+                    segment = SpeechSegment(audio=kept, start_time=segment.start_time + a,
+                                            end_time=segment.start_time + b, sample_rate=segment.sample_rate)
 
         result = self._transcriber.transcribe(
             audio=segment.audio,

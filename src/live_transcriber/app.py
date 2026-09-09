@@ -126,7 +126,7 @@ class App:
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
         self.v_spk_on.set(s.get("spk_on", False))
-        self.v_spk_thr.set(float(s.get("spk_thr", 0.30)))
+        self.v_spk_thr.set(float(s.get("spk_thr", 0.35)))
         self._refresh_profiles(s.get("spk_profile", ""))
         if s.get("geometry"):
             try:
@@ -255,7 +255,7 @@ class App:
                             "ключ из переменной окружения OPENROUTER_API_KEY — VRAM под LLM не нужна. "
                             "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
                             "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
-                            "Порог 0.30 режет только чистую озвучку бота; выше — агрессивнее. Пропуски видны в логе серым.",
+                            "Чужой голос вырезается ВНУТРИ сегмента (окна 1.5 с). Порог 0.35: мягко, 0.45: жёстко. Лог: «пропуск» / «обрезано».",
                   style="Dim.TLabel", justify="left", wraplength=520).grid(
             row=12, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
         st.configure("TRadiobutton", background=BG, foreground=FG)
@@ -385,7 +385,7 @@ class App:
         cfg.overlay.enabled = bool(self.v_overlay.get())
         cfg.overlay.show_original = bool(self.v_show_orig.get())
         cfg.speaker.enabled = bool(self.v_spk_on.get())
-        cfg.speaker.threshold = float(self.v_spk_thr.get() or 0.30)
+        cfg.speaker.threshold = float(self.v_spk_thr.get() or 0.35)
         prof = self.v_spk_profile.get().strip()
         cfg.speaker.profile = str(self.project_dir / cfg.speaker.profiles_dir / f"{prof}.json") if prof and prof != "(нет)" else ""
         domain = self.v_domain.get().strip()

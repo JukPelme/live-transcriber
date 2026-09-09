@@ -182,6 +182,34 @@ class VoiceProfile:
                 best = max(best, self.similarity(e))
         return best
 
+    def trim(self, embedder: "SpeakerEmbedder", audio: np.ndarray, threshold: Optional[float] = None,
+             win_s: float = 1.5, hop_s: float = 0.5, pad_s: float = 0.25):
+        """Вырезает из сегмента куски чужого голоса.
+
+        Скользящие окна win_s с шагом hop_s: похожесть каждого окна с профилем. Оставляем диапазон
+        от первого до последнего «своего» окна (с запасом pad_s). Так «бот 3 с + ответ стримера 2 с»
+        превращается в ответ стримера, а не выбрасывается целиком.
+        Возвращает (audio, start_offset_s, end_offset_s, max_sim). audio=None — своего голоса нет.
+        """
+        thr = self.threshold if threshold is None else threshold
+        sr = embedder.sr
+        n, h = int(win_s * sr), int(hop_s * sr)
+        if len(audio) <= n + h:
+            e = embedder.embed(audio)
+            sim = self.similarity(e) if e is not None else 0.0
+            return (audio if sim >= thr else None), 0.0, len(audio) / sr, sim
+        sims = []
+        for i in range(0, len(audio) - n + 1, h):
+            e = embedder.embed(audio[i:i + n])
+            sims.append((i, self.similarity(e) if e is not None else 0.0))
+        good = [i for i, v in sims if v >= thr]
+        mx = max(v for _, v in sims) if sims else 0.0
+        if not good:
+            return None, 0.0, len(audio) / sr, mx
+        a = max(0, good[0] - int(pad_s * sr))
+        b = min(len(audio), good[-1] + n + int(pad_s * sr))
+        return audio[a:b], a / sr, b / sr, mx
+
     def is_speaker(self, emb: Optional[np.ndarray]) -> bool:
         return emb is not None and self.similarity(emb) >= self.threshold
 
