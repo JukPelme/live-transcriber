@@ -92,5 +92,6 @@ speaker:
   # Фильтр «только голос стримера» (бот-озвучка чата, гости — не распознаются). Профиль пишется кнопкой в приложении
   enabled: false
   profile: ""
-  threshold: 0.40
+  threshold: 0.30
+  min_check_s: 1.2
   enroll_seconds: 20.0

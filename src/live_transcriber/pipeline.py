@@ -457,8 +457,9 @@ class Pipeline:
                 self._print_status(f"Запись голоса: {self._enroller.seconds:.0f}/{self._enroller.min_seconds:.0f} с")
                 if self._enroller.done:
                     self._finish_enroll()
-            elif self._profile is not None and self.config.speaker.enabled and emb is not None:
-                sim = self._profile.similarity(emb)
+            elif (self._profile is not None and self.config.speaker.enabled and emb is not None
+                  and (segment.end_time - segment.start_time) >= self.config.speaker.min_check_s):
+                sim = self._profile.similarity_windows(self._embedder, segment.audio)
                 if sim < self._profile.threshold:
                     self.dropped_segments += 1
                     dur = segment.end_time - segment.start_time

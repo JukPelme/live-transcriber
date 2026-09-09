@@ -166,6 +166,22 @@ class VoiceProfile:
     def similarity(self, emb: np.ndarray) -> float:
         return float(np.dot(self.embedding, emb))
 
+    def similarity_windows(self, embedder: "SpeakerEmbedder", audio: np.ndarray,
+                           win_s: float = 2.5, hop_s: float = 1.0) -> float:
+        """Максимум похожести по скользящим окнам: сегмент из VAD часто смешанный (стример + бот + игра),
+        а нам важно «есть ли в нём стример вообще». Короткий сегмент — одно окно."""
+        sr = embedder.sr
+        n, h = int(win_s * sr), int(hop_s * sr)
+        if len(audio) <= n + h:
+            e = embedder.embed(audio)
+            return self.similarity(e) if e is not None else 0.0
+        best = 0.0
+        for i in range(0, len(audio) - n + 1, h):
+            e = embedder.embed(audio[i:i + n])
+            if e is not None:
+                best = max(best, self.similarity(e))
+        return best
+
     def is_speaker(self, emb: Optional[np.ndarray]) -> bool:
         return emb is not None and self.similarity(emb) >= self.threshold
 
