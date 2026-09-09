@@ -229,6 +229,7 @@ class App:
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
+        self._setup_clipboard()
 
         # --- лог
         logf = ttk.Frame(self.root); logf.pack(fill="both", expand=True, **pad)
@@ -245,6 +246,41 @@ class App:
 
         bottom = ttk.Frame(self.root); bottom.pack(fill="x", **pad)
         ttk.Button(bottom, text="Очистить лог", command=self._clear_log).pack(side="right")
+
+    def _setup_clipboard(self) -> None:
+        """Ctrl+C/V/X/A по коду клавиши: tkinter на Windows с русской раскладкой их иначе не видит.
+        Плюс меню по правой кнопке для полей ввода."""
+        tk = self.tk
+        codes = {86: "<<Paste>>", 67: "<<Copy>>", 88: "<<Cut>>", 65: "<<SelectAll>>"}
+
+        def on_ctrl(e):
+            ev = codes.get(e.keycode)
+            if ev:
+                e.widget.event_generate(ev)
+                return "break"
+
+        for cls in ("TEntry", "Entry", "TCombobox", "Text"):
+            self.root.bind_class(cls, "<Control-KeyPress>", on_ctrl)
+
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Вставить", command=lambda: self._clip_target.event_generate("<<Paste>>"))
+        menu.add_command(label="Копировать", command=lambda: self._clip_target.event_generate("<<Copy>>"))
+        menu.add_command(label="Вырезать", command=lambda: self._clip_target.event_generate("<<Cut>>"))
+        menu.add_separator()
+        menu.add_command(label="Выделить всё", command=lambda: self._clip_target.event_generate("<<SelectAll>>"))
+        self._clip_target = None
+
+        def on_rclick(e):
+            self._clip_target = e.widget
+            try:
+                e.widget.focus_set()
+                menu.tk_popup(e.x_root, e.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        for cls in ("TEntry", "Entry", "TCombobox"):
+            self.root.bind_class(cls, "<Button-3>", on_rclick)
 
     # ------------------------------------------------------------- helpers
     def _append(self, text: str, tag: str = "status") -> None:
