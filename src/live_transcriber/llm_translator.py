@@ -1,0 +1,167 @@
+"""Перевод через LLM по OpenAI-совместимому API (LM Studio локально, OpenRouter и т.п.).
+
+Зачем вместо NLLB: NMT видит одну фразу без контекста и не знает лексику стримов.
+LLM получает последние N реплик (оригинал+перевод), глоссарий и описание стрима —
+держит род говорящего, имена и сленг.
+
+Только stdlib (urllib): без лишних зависимостей в venv клиента.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from typing import Optional
+
+LANG_NAMES = {"ja": "японского", "ru": "русский", "en": "английский", "ko": "корейского", "zh": "китайского"}
+
+SYSTEM_TEMPLATE = """Ты синхронный переводчик живого стрима с {src} на {tgt}.
+Переводи РАЗГОВОРНО, коротко, как говорят стримеры. Сохраняй сленг и эмоции.
+{domain}
+Словарь (соблюдай строго): {glossary}
+Правила:
+- Отвечай ТОЛЬКО переводом последней реплики, одной строкой, без кавычек и пояснений.
+- Обрывок фразы переводи как обрывок, не додумывай смысл.
+- Если реплика — междометие или неразборчивый мусор, ответь одним словом или «…».
+- Не дублируй оригинал, не пиши на исходном языке.
+/no_think"""
+
+THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+
+
+class LLMTranslator:
+    """Потокобезопасный переводчик с контекстом предыдущих реплик."""
+
+    def __init__(self, base_url: str = "http://localhost:1234/v1", model: str = "",
+                 api_key: str = "", api_key_env: str = "",
+                 src_lang: str = "ja", tgt_lang: str = "ru",
+                 glossary: Optional[dict[str, str]] = None, domain: str = "",
+                 context_lines: int = 6, temperature: float = 0.2,
+                 max_tokens: int = 120, timeout_s: float = 20.0):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key or (os.environ.get(api_key_env, "") if api_key_env else "")
+        self.src_lang, self.tgt_lang = src_lang, tgt_lang
+        self.glossary = glossary or {}
+        self.domain = domain
+        self.context_lines = max(0, context_lines)
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.timeout_s = timeout_s
+
+        self._history: deque[tuple[str, str]] = deque(maxlen=self.context_lines)
+        self._lock = threading.Lock()
+        self._system = self._build_system()
+        self.last_error: str = ""
+        self.avg_latency_s: float = 0.0
+        self._n = 0
+
+    # ---------------------------------------------------------------- setup
+    def _build_system(self) -> str:
+        gl = ", ".join(f"{k} = {v}" for k, v in self.glossary.items()) or "нет"
+        return SYSTEM_TEMPLATE.format(
+            src=LANG_NAMES.get(self.src_lang, self.src_lang),
+            tgt=LANG_NAMES.get(self.tgt_lang, self.tgt_lang),
+            domain=f"Контекст стрима: {self.domain}" if self.domain else "",
+            glossary=gl,
+        )
+
+    def load(self) -> None:
+        """Проверяет, что сервер отвечает. Не падает: ошибка уйдёт в статус, перевод попробует позже."""
+        try:
+            req = urllib.request.Request(f"{self.base_url}/models", headers=self._headers())
+            with urllib.request.urlopen(req, timeout=5) as r:
+                data = json.load(r)
+            ids = [m.get("id", "") for m in data.get("data", [])]
+            if self.model and ids and self.model not in ids:
+                self.last_error = f"модель '{self.model}' не в списке сервера: {ids[:5]}"
+            elif not self.model and ids:
+                self.model = ids[0]
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"LLM-сервер {self.base_url} не отвечает: {e}"
+
+    @property
+    def loaded(self) -> bool:
+        return True
+
+    def _headers(self) -> dict:
+        h = {"Content-Type": "application/json"}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    # ------------------------------------------------------------ translate
+    def translate(self, text: str) -> str:
+        text = text.strip()
+        if not text:
+            return text
+        messages = [{"role": "system", "content": self._system}]
+        with self._lock:
+            hist = list(self._history)
+        for src, tgt in hist:
+            messages.append({"role": "user", "content": src})
+            messages.append({"role": "assistant", "content": tgt})
+        messages.append({"role": "user", "content": text})
+
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": False,
+            # Выключить «размышления» у Qwen3.x/Gemma: иначе они съедают max_tokens и content пустой.
+            # chat_template_kwargs — llama.cpp/LM Studio, reasoning — OpenRouter. Лишний ключ серверы игнорируют.
+            "chat_template_kwargs": {"enable_thinking": False},
+            "reasoning": {"enabled": False},
+        }
+        t0 = time.perf_counter()
+        try:
+            req = urllib.request.Request(f"{self.base_url}/chat/completions",
+                                         data=json.dumps(body).encode(), headers=self._headers())
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
+                data = json.load(r)
+            choice = data["choices"][0]
+            out = choice["message"].get("content") or ""
+            if not out and choice.get("finish_reason") == "length":
+                self.last_error = ("модель потратила лимит на рассуждения (thinking). "
+                                   "Выключи reasoning в LM Studio или возьми модель без него")
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode("utf-8", "ignore")[:200]
+            except Exception:  # noqa: BLE001
+                detail = ""
+            self.last_error = f"HTTP {e.code}: {detail}"
+            return ""
+        except Exception as e:  # noqa: BLE001
+            self.last_error = str(e)
+            return ""
+
+        out = self._clean(out)
+        dt = time.perf_counter() - t0
+        self._n += 1
+        self.avg_latency_s += (dt - self.avg_latency_s) / self._n
+        if out:
+            with self._lock:
+                self._history.append((text, out))
+        return out
+
+    @staticmethod
+    def _clean(s: str) -> str:
+        s = THINK_RE.sub("", s).strip()
+        # Берём первую непустую строку: модели иногда дописывают пояснение со второй
+        for line in s.splitlines():
+            line = line.strip().strip('"«»“”').strip()
+            if line:
+                return line
+        return ""
+
+    def reset_context(self) -> None:
+        with self._lock:
+            self._history.clear()

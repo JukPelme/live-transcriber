@@ -36,8 +36,12 @@ transcription:
   language: "ru"
   # Beam size для декодирования
   beam_size: 5
+  # Подсказка Whisper: имена и термины через запятую. Помогает с редкими словами
+  initial_prompt: ""
 
 diarization:
+  # false = один говорящий, метка "Stream" (для стримов)
+  enabled: true
   # Общий порог расстояния для определения нового спикера (0.0-1.0)
   pitch_threshold: 0.30
   # Вес энергии при сравнении
@@ -63,6 +67,8 @@ translation:
   # Перевод каждой реплики через NLLB-200 (прямая пара, без pivot через английский).
   # Включить: enabled: true (или флаг --translate ja:ru). См. config-ja.yaml для стримов
   enabled: false
+  # "nllb" — локальная NMT без контекста | "llm" — LLM по OpenAI-API (LM Studio, OpenRouter), с контекстом
+  backend: "nllb"
   model: "facebook/nllb-200-distilled-600M"
   src_lang: "ja"
   tgt_lang: "ru"
@@ -70,8 +76,16 @@ translation:
   compute_type: "float16"
   # Лучи декодера: 1 = быстрее, 4 = точнее. 2 — баланс для live
   num_beams: 2
-  # Подмены ДО перевода (ники, игровые термины): NLLB копирует кириллицу как есть
+  # Словарь: для llm идёт в промпт, для nllb подменяется в тексте до перевода
   glossary: {}
+  # backend: llm
+  llm_base_url: "http://localhost:1234/v1"   # OpenRouter: https://openrouter.ai/api/v1
+  llm_model: ""                               # пусто = первая модель сервера
+  llm_api_key_env: ""                         # OpenRouter: OPENROUTER_API_KEY
+  llm_context_lines: 6
+  llm_temperature: 0.2
+  llm_timeout_s: 20.0
+  domain: ""
 
 overlay:
   # Субтитры поверх всех окон (tkinter, без зависимостей). Флаги --overlay / --no-overlay

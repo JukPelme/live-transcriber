@@ -35,10 +35,14 @@ class TranscriptionConfig:
     compute_type: str = "float16"
     language: str = "ru"
     beam_size: int = 5
+    # Подсказка Whisper: имена, термины, стиль. Сильно помогает с редкими словами (ホロライブ, 吾輩)
+    initial_prompt: str = ""
 
 
 @dataclass
 class DiarizationConfig:
+    # false = один говорящий, метка всегда "Stream" (для стримов; метки :1/:2/:3 по высоте голоса — шум)
+    enabled: bool = True
     pitch_threshold: float = 0.30
     energy_weight: float = 0.2
     centroid_weight: float = 0.5
@@ -57,14 +61,25 @@ class OutputConfig:
 @dataclass
 class TranslationConfig:
     enabled: bool = False
+    # "nllb" — локальная NMT (без контекста, слабая на сленге) | "llm" — LLM по OpenAI-API (LM Studio/OpenRouter)
+    backend: str = "nllb"
     model: str = "facebook/nllb-200-distilled-600M"
     src_lang: str = "ja"
     tgt_lang: str = "ru"
     device: str = "auto"
     compute_type: str = "float16"
     num_beams: int = 2
-    # Подмены ДО перевода: ники, термины игры. {"わらび": "Вараби"}
+    # Подмены ДО перевода (nllb) / словарь в промпте (llm). {"わらび": "Вараби"}
     glossary: dict = field(default_factory=dict)
+    # --- backend: llm
+    llm_base_url: str = "http://localhost:1234/v1"
+    llm_model: str = ""              # пусто = первая модель, которую отдаёт сервер
+    llm_api_key_env: str = ""        # имя переменной окружения с ключом (OpenRouter: OPENROUTER_API_KEY)
+    llm_context_lines: int = 6       # сколько прошлых реплик показывать модели
+    llm_temperature: float = 0.2
+    llm_timeout_s: float = 20.0
+    # Описание стрима для промпта: кто говорит, о чём, какая игра
+    domain: str = ""
 
 
 @dataclass

@@ -27,9 +27,12 @@ transcription:
   language: "ja"
   # 5 → 3: ускоряет декодирование, потеря качества незаметна на разговорной речи
   beam_size: 3
+  # Подсказка Whisper: имена и слова, которые он иначе коверкает. Меняй под стримера.
+  initial_prompt: "ホロライブ、吾輩、クロヱ、配信、アンチ、スタジオ稼働、わらび、Deadlock、ミッドボス。"
 
 diarization:
-  # На стриме один голос — диаризация не критична, порог выше = меньше ложных спикеров
+  # Один говорящий: метка всегда "Stream". Метки по высоте голоса (:1/:2/:3) на стриме — шум
+  enabled: false
   pitch_threshold: 0.45
   energy_weight: 0.2
   centroid_weight: 0.5
@@ -44,16 +47,29 @@ output:
 
 translation:
   enabled: true
-  # 1.3B заметно точнее 600M на разговорной речи (глаголы, частицы), ~2.7 ГБ VRAM в fp16.
-  # Если VRAM впритык — "facebook/nllb-200-distilled-600M"
+  # "llm" — LLM с контекстом прошлых реплик через LM Studio (localhost:1234). Качество на голову выше NLLB.
+  # "nllb" — локальная NMT без контекста, запасной вариант, если LM Studio не запущен.
+  backend: "llm"
+  llm_base_url: "http://localhost:1234/v1"
+  # Пусто = первая модель, которую отдаёт LM Studio. Иначе точный id, как в LM Studio (Developer → API)
+  llm_model: ""
+  llm_context_lines: 6
+  llm_temperature: 0.2
+  llm_timeout_s: 20.0
+  # Описание стрима для промпта: кто говорит (пол!), о чём, игра. Сильно влияет на род глаголов и имена.
+  domain: "Японская стримерша играет в Deadlock и болтает с чатом."
+  # NLLB (backend: nllb)
   model: "facebook/nllb-200-distilled-1.3B"
   src_lang: "ja"
   tgt_lang: "ru"
   device: "auto"
   compute_type: "float16"
   num_beams: 2
-  # Ники и термины со стримов わらび (Deadlock) — из tools/stream_translate.py
+  # Словарь: для llm идёт в промпт, для nllb подменяется в тексте до перевода
   glossary:
+    "配信": "стрим"
+    "アンチ": "хейтеры"
+    "ホロライブ": "Hololive"
     "わらび": "Вараби"
     "ミッドボス": "мидбосс"
     "クロッくん": "Куро-сан"

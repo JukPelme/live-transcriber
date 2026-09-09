@@ -63,12 +63,13 @@ class WhisperTranscriber:
 
     def __init__(self, model_name: str = "large-v3", device: str = "cuda",
                  compute_type: str = "float16", language: str = "ru",
-                 beam_size: int = 5):
+                 beam_size: int = 5, initial_prompt: str = ""):
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
         self.language = language
         self.beam_size = beam_size
+        self.initial_prompt = initial_prompt or None
         self._model = None
         self._hallucination_re = re.compile(
             "|".join(HALLUCINATION_PATTERNS), re.IGNORECASE
@@ -98,6 +99,7 @@ class WhisperTranscriber:
             beam_size=self.beam_size,
             vad_filter=False,
             word_timestamps=True,
+            initial_prompt=self.initial_prompt,
         )
 
         texts = []

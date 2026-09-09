@@ -57,6 +57,7 @@ class Pipeline:
         overlay — готовый экземпляр оверлея (GUI создаёт его с master=окно приложения).
         """
         self._external_overlay = overlay
+        self._last_mt_error = ""
         self.config = config
         self._running = False
         self._paused = False
@@ -123,11 +124,33 @@ class Pipeline:
             compute_type=cfg.transcription.compute_type,
             language=cfg.transcription.language,
             beam_size=cfg.transcription.beam_size,
+            initial_prompt=cfg.transcription.initial_prompt,
         )
         self._transcriber.load()
 
-        # 2b. Перевод (NLLB) — грузим сразу, чтобы первая реплика не ждала модель
-        if cfg.translation.enabled:
+        # 2b. Перевод — грузим сразу, чтобы первая реплика не ждала модель
+        if cfg.translation.enabled and cfg.translation.backend == "llm":
+            from .llm_translator import LLMTranslator
+            self._print_status(f"Переводчик LLM: {cfg.translation.llm_base_url} "
+                               f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
+            self._translator = LLMTranslator(
+                base_url=cfg.translation.llm_base_url,
+                model=cfg.translation.llm_model,
+                api_key_env=cfg.translation.llm_api_key_env,
+                src_lang=cfg.translation.src_lang,
+                tgt_lang=cfg.translation.tgt_lang,
+                glossary=cfg.translation.glossary,
+                domain=cfg.translation.domain,
+                context_lines=cfg.translation.llm_context_lines,
+                temperature=cfg.translation.llm_temperature,
+                timeout_s=cfg.translation.llm_timeout_s,
+            )
+            self._translator.load()
+            if self._translator.last_error:
+                self._print_status(f"ВНИМАНИЕ: {self._translator.last_error}")
+            else:
+                self._print_status(f"LLM модель: {self._translator.model}")
+        elif cfg.translation.enabled:
             self._print_status(f"Загрузка переводчика {cfg.translation.model} "
                                f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
             self._translator = NLLBTranslator(
@@ -406,18 +429,25 @@ class Pipeline:
         if result is None:
             return
 
-        # Диаризация: source monitor + pitch/energy
-        speaker = self._diarizer.identify(
-            audio=segment.audio,
-            sample_rate=segment.sample_rate,
-            timestamp=segment.start_time,
-        )
+        # Диаризация: source monitor + pitch/energy (или один говорящий)
+        if self.config.diarization.enabled:
+            speaker = self._diarizer.identify(
+                audio=segment.audio,
+                sample_rate=segment.sample_rate,
+                timestamp=segment.start_time,
+            )
+        else:
+            speaker = "Stream"
 
         # Перевод: ошибка переводчика не должна ронять транскрибацию
         translation = ""
         if self._translator is not None:
             try:
                 translation = self._translator.translate(result.text)
+                err = getattr(self._translator, "last_error", "")
+                if not translation and err and err != self._last_mt_error:
+                    self._last_mt_error = err
+                    self._print_status(f"Перевод не удался: {err}")
             except Exception as e:  # noqa: BLE001
                 if self._debug:
                     self._print_status(f"  MT error: {e}")
