@@ -40,6 +40,7 @@ SYSTEM_TEMPLATE = """Ты синхронный переводчик живого
 /no_think"""
 
 THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+LAUGH_RE = re.compile(r"(?<![A-Za-z0-9\s])[wｗ]+(?=[、。！？!?\s]|$)")
 
 
 class LLMTranslator:
@@ -126,7 +127,8 @@ class LLMTranslator:
             messages.append({"role": "assistant", "content": tgt})
         # Словарь подставляем в исходник детерминированно: маленькие модели промпт-словарь
         # соблюдают через раз (Куро-сан ↔ «Крокун»). Длинные ключи первыми, чтобы ミッドボス не съел ボス.
-        src_text = text
+        # «w»/«ｗ» в конце фразы — японский смех в письме; иначе LLM тащит букву в перевод
+        src_text = LAUGH_RE.sub("（笑）", text)
         for k in sorted(self.glossary, key=len, reverse=True):
             v = self.glossary[k]
             if len(k) >= 2 and v and k in src_text:

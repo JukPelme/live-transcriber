@@ -190,16 +190,27 @@ class WhisperTranscriber:
 
     @staticmethod
     def _is_repetition(text: str) -> bool:
-        """Детектит бессмысленные повторы ('да да да да', 'ああああああ')."""
+        """Детектит петли whisper: «да да да да», «ああああああ», «アスカナ、アスカナ、アスカナ…»."""
         words = text.lower().split()
         if len(words) >= 3 and len(set(words)) == 1:
             return True
-        # Японский без пробелов: один символ/биграмма повторяется почти всю строку
+        # Повтор слова/фразы через разделители: 4+ одинаковых подряд или почти всё — одно и то же
+        tokens = [t for t in re.split(r"[、,。．.\s！!？?]+", text) if t]
+        if len(tokens) >= 4:
+            run = 1
+            for a, b in zip(tokens, tokens[1:]):
+                run = run + 1 if a == b else 1
+                if run >= 4:
+                    return True
+            if len(tokens) >= 6 and len(set(tokens)) / len(tokens) < 0.3:
+                return True
+        # Японский без пробелов: один символ/биграмма/триграмма повторяется почти всю строку
         compact = text.replace(" ", "")
         if len(compact) >= 8:
-            for n in (1, 2, 3):
+            for n in (1, 2, 3, 4, 5):
                 unit = compact[:n]
-                if unit * (len(compact) // n) == compact[: n * (len(compact) // n)] and len(compact) // n >= 4:
+                reps = len(compact) // n
+                if reps >= 4 and unit * reps == compact[: n * reps]:
                     return True
         return False
 
