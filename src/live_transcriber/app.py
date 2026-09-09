@@ -95,6 +95,10 @@ class App:
             "spk_on": self.v_spk_on.get(),
             "spk_profile": self.v_spk_profile.get(),
             "spk_thr": self.v_spk_thr.get(),
+            "tw_on": self.v_tw_on.get(),
+            "tw_chan": self.v_tw_chan.get(),
+            "tw_delay": self.v_tw_delay.get(),
+            "tw_show": self.v_tw_show.get(),
             "geometry": self.root.geometry(),
         }
         try:
@@ -128,6 +132,10 @@ class App:
         self.v_spk_on.set(s.get("spk_on", False))
         self.v_spk_thr.set(float(s.get("spk_thr", 0.35)))
         self._refresh_profiles(s.get("spk_profile", ""))
+        self.v_tw_on.set(s.get("tw_on", False))
+        self.v_tw_chan.set(s.get("tw_chan", ""))
+        self.v_tw_delay.set(float(s.get("tw_delay", 4.0)))
+        self.v_tw_show.set(s.get("tw_show", False))
         if s.get("geometry"):
             try:
                 self.root.geometry(s["geometry"])
@@ -248,16 +256,28 @@ class App:
         self.btn_enroll = ttk.Button(sp, text="Записать голос (20с)", command=self._on_enroll)
         self.btn_enroll.pack(side="left")
         row(11, "Голос стримера", sp)
+        # Чат Twitch по IRC: время сообщения → момент озвучки ботом
+        self.v_tw_on = tk.BooleanVar(); self.v_tw_chan = tk.StringVar(); self.v_tw_delay = tk.DoubleVar(); self.v_tw_show = tk.BooleanVar()
+        tw = ttk.Frame(box)
+        ttk.Checkbutton(tw, text="чат IRC", variable=self.v_tw_on).pack(side="left")
+        ttk.Label(tw, text=" канал").pack(side="left")
+        ttk.Entry(tw, textvariable=self.v_tw_chan, width=18).pack(side="left", padx=(2, 8))
+        ttk.Label(tw, text="задержка стрима, с").pack(side="left")
+        ttk.Spinbox(tw, from_=0.0, to=15.0, increment=0.5, textvariable=self.v_tw_delay, width=5).pack(side="left", padx=(2, 8))
+        ttk.Checkbutton(tw, text="показывать чат", variable=self.v_tw_show).pack(side="left")
+        row(12, "Twitch", tw)
         ttk.Label(box, text="Контекст: кто говорит (пол!), о чём, игра — одной фразой. Имена: через запятую, "
                             "по-японски, при желании «имя=перевод». Пусто = из yaml.\n"
                             "LLM: LM Studio → Developer → Start Server. Модель пустая = первая с сервера. "
                             "Во время игры: сервер https://openrouter.ai/api/v1, модель qwen/qwen3.5-9b, "
                             "ключ из переменной окружения OPENROUTER_API_KEY — VRAM под LLM не нужна. "
                             "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
+                            "Twitch: чат по IRC без токена; сообщение пришло → через «задержку» бот его читает → "
+                            "такие сегменты режутся жёстче. Работает только в живом эфире.\n"
                             "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
                             "Чужой голос вырезается ВНУТРИ сегмента (окна 1.5 с). Порог 0.35: мягко, 0.45: жёстко. Лог: «пропуск» / «обрезано».",
                   style="Dim.TLabel", justify="left", wraplength=520).grid(
-            row=12, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
+            row=13, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
@@ -384,6 +404,12 @@ class App:
             cfg.translation.llm_model = self.v_llm_model.get().strip()
         cfg.overlay.enabled = bool(self.v_overlay.get())
         cfg.overlay.show_original = bool(self.v_show_orig.get())
+        cfg.twitch.enabled = bool(self.v_tw_on.get())
+        chan = self.v_tw_chan.get().strip()
+        if chan:
+            cfg.twitch.channel = chan.rstrip("/").split("/")[-1].lstrip("#")
+        cfg.twitch.delay_s = float(self.v_tw_delay.get() or 4.0)
+        cfg.twitch.show_chat = bool(self.v_tw_show.get())
         cfg.speaker.enabled = bool(self.v_spk_on.get())
         cfg.speaker.threshold = float(self.v_spk_thr.get() or 0.35)
         prof = self.v_spk_profile.get().strip()

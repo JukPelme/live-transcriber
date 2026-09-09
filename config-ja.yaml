@@ -95,3 +95,10 @@ speaker:
   threshold: 0.35
   min_check_s: 1.2
   enroll_seconds: 20.0
+
+twitch:
+  # Чат по IRC (без токена). В живом эфире время сообщения = момент озвучки ботом (через delay_s)
+  enabled: false
+  channel: "wawawawarabi"
+  delay_s: 4.0
+  show_chat: false

@@ -19,6 +19,7 @@ from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
 from .speaker import SpeakerEmbedder, VoiceEnroller, VoiceProfile
+from .twitch_chat import TwitchChat, tts_duration_s
 from .transcriber import WhisperTranscriber, TranscriptionResult, make_transcriber
 from .translator import NLLBTranslator
 from .vad import SileroVAD, SpeechSegment
@@ -87,6 +88,10 @@ class Pipeline:
         self._enroll_name: str = ""
         self._enroll_done_cb = None
         self.dropped_segments: int = 0
+        # Чат Twitch
+        self._chat: Optional[TwitchChat] = None
+        self._t0_wall: float = 0.0
+        self.chat_hits: int = 0
 
         # Потоки
         self._vad_thread: Optional[threading.Thread] = None
@@ -205,6 +210,13 @@ class Pipeline:
                 self._embedder = None
                 self._profile = None
 
+        # 2e. Чат Twitch по IRC
+        if cfg.twitch.enabled and cfg.twitch.channel:
+            self._chat = TwitchChat(cfg.twitch.channel,
+                                    on_message=(self._on_chat_message if cfg.twitch.show_chat else None))
+            self._chat.start()
+            self._print_status(f"Чат Twitch: #{self._chat.channel}, задержка стрима {cfg.twitch.delay_s:.0f} с")
+
         # 3. Мониторинг источников
         self._source_monitor = SourceMonitor(poll_interval=1.0)
         self._source_monitor.start()
@@ -240,6 +252,8 @@ class Pipeline:
             self._keyboard_thread.start()
 
         # 6. Запуск захвата
+        import time as _time
+        self._t0_wall = _time.time()
         self._capture.start()
         keys = "[Q] выход  [P] пауза  [M] маркер"
         if self._overlay is not None:
@@ -280,6 +294,8 @@ class Pipeline:
 
         if self._overlay:
             self._overlay.stop()
+        if self._chat:
+            self._chat.stop()
 
         # Ждём потоки с коротким таймаутом
         for t in [self._vad_thread, self._worker_thread]:
@@ -442,6 +458,33 @@ class Pipeline:
         if not self._running:
             return
 
+        # Чат Twitch: сообщение пришло → через delay_s бот читает его на стриме. Если сегмент попадает
+        # в это окно — он «чатовый»: порог голоса ужесточаем, а без профиля просто выкидываем.
+        chat_suspect = False
+        thr_shift = 0.0
+        if self._chat is not None and self._t0_wall:
+            tw = self.config.twitch
+            seg_a = self._t0_wall + segment.start_time
+            seg_b = self._t0_wall + segment.end_time
+            # сообщения, чья озвучка могла пересечься с сегментом
+            cands = self._chat.recent(seg_a - tw.delay_s - 20.0, seg_b - tw.delay_s + 1.0)
+            for m in cands:
+                read_a = m.t_wall + tw.delay_s - 1.0
+                read_b = m.t_wall + tw.delay_s + tw.window_after_s + tts_duration_s(m.text)
+                if read_a <= seg_b and seg_a <= read_b:
+                    chat_suspect = True
+                    break
+            if chat_suspect:
+                self.chat_hits += 1
+                thr_shift = tw.threshold_boost
+                if self._profile is None or not self.config.speaker.enabled:
+                    if tw.drop_without_profile:
+                        self.dropped_segments += 1
+                        self._print_status(f"· пропуск {segment.end_time - segment.start_time:.1f}с: озвучка чата")
+                        return
+            else:
+                thr_shift = -tw.threshold_relax
+
         # Отпечаток голоса: запись профиля и/или фильтр. Считаем до whisper — экономим GPU
         if self._embedder is not None and (self._enroller is not None or
                                            (self._profile is not None and self.config.speaker.enabled)):
@@ -460,10 +503,12 @@ class Pipeline:
             elif (self._profile is not None and self.config.speaker.enabled and emb is not None
                   and (segment.end_time - segment.start_time) >= self.config.speaker.min_check_s):
                 dur = segment.end_time - segment.start_time
-                kept, a, b, sim = self._profile.trim(self._embedder, segment.audio)
+                thr = min(0.9, max(0.1, self._profile.threshold + thr_shift))
+                kept, a, b, sim = self._profile.trim(self._embedder, segment.audio, thr)
                 if kept is None:
                     self.dropped_segments += 1
-                    self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {self._profile.threshold:.2f}")
+                    tag = ", чат" if chat_suspect else ""
+                    self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {thr:.2f}{tag}")
                     return
                 cut = dur - (b - a)
                 if cut >= 0.8:
@@ -532,6 +577,9 @@ class Pipeline:
                 q.get_nowait()
             except queue.Empty:
                 break
+
+    def _on_chat_message(self, m) -> None:
+        self._print_status(f"· чат {m.nick}: {m.text[:80]}")
 
     # ---------------------------------------------------------- голос
     def start_enroll(self, name: str, on_done=None) -> bool:

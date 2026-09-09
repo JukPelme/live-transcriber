@@ -108,6 +108,24 @@ class SpeakerConfig:
 
 
 @dataclass
+class TwitchConfig:
+    """Чат Twitch по IRC (без токена): время сообщения = момент, когда бот его озвучит на стриме."""
+    enabled: bool = False
+    channel: str = ""
+    # Задержка стрима относительно чата: видео Twitch отстаёт на 2-6 с (low latency ~2-3), плюс бот стартует не сразу
+    delay_s: float = 4.0
+    # Окно после ожидаемого начала озвучки, в котором сегмент считается «чатовым» (плюс длительность озвучки)
+    window_after_s: float = 3.0
+    # Насколько ужесточить/смягчить порог голоса для сегментов с чатом / без
+    threshold_boost: float = 0.10
+    threshold_relax: float = 0.05
+    # Без профиля голоса: сегменты в окне чата просто пропускаются
+    drop_without_profile: bool = True
+    # Показывать сообщения чата в логе (серым)
+    show_chat: bool = False
+
+
+@dataclass
 class OverlayConfig:
     enabled: bool = False
     lines: int = 3
@@ -134,6 +152,7 @@ class AppConfig:
     translation: TranslationConfig = field(default_factory=TranslationConfig)
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
+    twitch: TwitchConfig = field(default_factory=TwitchConfig)
 
 
 def _merge(dc_class, data: dict):
@@ -162,6 +181,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         translation=_merge(TranslationConfig, raw.get("translation")),
         overlay=_merge(OverlayConfig, raw.get("overlay")),
         speaker=_merge(SpeakerConfig, raw.get("speaker")),
+        twitch=_merge(TwitchConfig, raw.get("twitch")),
     )
 
 
