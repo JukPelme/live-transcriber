@@ -55,6 +55,8 @@ class LLMTranslator:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key or (os.environ.get(api_key_env, "") if api_key_env else "")
+        if not self.api_key and "openrouter.ai" in base_url:
+            self.api_key = os.environ.get("OPENROUTER_API_KEY", "")
         self.src_lang, self.tgt_lang = src_lang, tgt_lang
         self.glossary = glossary or {}
         self.domain = domain

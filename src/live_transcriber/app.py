@@ -80,6 +80,7 @@ class App:
             "model": self.v_model.get(),
             "asr": self.v_asr.get(),
             "rolling": self.v_rolling.get(),
+            "int8": self.v_int8.get(),
             "language": self.v_lang.get(),
             "translate": self.v_translate.get(),
             "tgt_lang": self.v_tgt.get(),
@@ -112,6 +113,7 @@ class App:
         self.v_model.set(s.get("model", "large-v3-turbo"))
         self.v_asr.set(s.get("asr", "whisper"))
         self.v_rolling.set(s.get("rolling", False))
+        self.v_int8.set(s.get("int8", False))
         self.v_lang.set(s.get("language", "ja"))
         self.v_translate.set(s.get("translate", True))
         self.v_tgt.set(s.get("tgt_lang", "ru"))
@@ -201,8 +203,9 @@ class App:
         ttk.Radiobutton(ar, text="Whisper", variable=self.v_asr, value="whisper").pack(side="left")
         ttk.Combobox(ar, textvariable=self.v_model, values=WHISPER_MODELS, width=16).pack(side="left", padx=(4, 14))
         ttk.Radiobutton(ar, text="Qwen3-ASR 1.7B", variable=self.v_asr, value="qwen3-asr").pack(side="left")
-        self.v_rolling = tk.BooleanVar()
+        self.v_rolling = tk.BooleanVar(); self.v_int8 = tk.BooleanVar()
         ttk.Checkbutton(ar, text="контекст", variable=self.v_rolling).pack(side="left", padx=(14, 0))
+        ttk.Checkbutton(ar, text="int8 (−1 ГБ VRAM)", variable=self.v_int8).pack(side="left", padx=(10, 0))
         row(2, "Распознавание", ar)
         row(3, "Язык речи", ttk.Combobox(box, textvariable=self.v_lang, values=LANGS, width=8))
         tr = ttk.Frame(box)
@@ -245,6 +248,8 @@ class App:
         ttk.Label(box, text="Контекст: кто говорит (пол!), о чём, игра — одной фразой. Имена: через запятую, "
                             "по-японски, при желании «имя=перевод». Пусто = из yaml.\n"
                             "LLM: LM Studio → Developer → Start Server. Модель пустая = первая с сервера. "
+                            "Во время игры: сервер https://openrouter.ai/api/v1, модель qwen/qwen3.5-9b, "
+                            "ключ из переменной окружения OPENROUTER_API_KEY — VRAM под LLM не нужна. "
                             "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
                             "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
                             "Порог 0.30 режет только чистую озвучку бота; выше — агрессивнее. Пропуски видны в логе серым.",
@@ -363,6 +368,8 @@ class App:
         cfg.transcription.model = self.v_model.get().strip() or cfg.transcription.model
         cfg.transcription.backend = self.v_asr.get() or "whisper"
         cfg.transcription.rolling_context = bool(self.v_rolling.get())
+        if self.v_int8.get():
+            cfg.transcription.compute_type = "int8_float16" if cfg.transcription.device == "cuda" else "int8"
         cfg.transcription.language = self.v_lang.get().strip() or cfg.transcription.language
         cfg.translation.enabled = bool(self.v_translate.get())
         if cfg.translation.enabled:
