@@ -108,7 +108,7 @@ class App:
         self.v_device.set(s.get("device", "(по умолчанию)"))
         self.v_model.set(s.get("model", "large-v3-turbo"))
         self.v_asr.set(s.get("asr", "whisper"))
-        self.v_rolling.set(s.get("rolling", True))
+        self.v_rolling.set(s.get("rolling", False))
         self.v_lang.set(s.get("language", "ja"))
         self.v_translate.set(s.get("translate", True))
         self.v_tgt.set(s.get("tgt_lang", "ru"))
