@@ -159,3 +159,74 @@ class WhisperTranscriber:
                 if unit * (len(compact) // n) == compact[: n * (len(compact) // n)] and len(compact) // n >= 4:
                     return True
         return False
+
+
+# Названия языков, как их ждёт Qwen3-ASR
+QWEN_LANG = {"ja": "Japanese", "ru": "Russian", "en": "English", "ko": "Korean", "zh": "Chinese",
+             "de": "German", "fr": "French", "es": "Spanish"}
+
+
+class Qwen3ASRTranscriber:
+    """Qwen3-ASR (пакет qwen-asr, оффлайн через transformers). Тот же интерфейс, что у WhisperTranscriber.
+
+    По бенчмаркам 2026 на японском точнее whisper large-v3-turbo (CER 0.14 vs 0.18).
+    Подсказки (initial_prompt) не поддерживает — имена восстанавливает LLM-переводчик.
+    Установка: pip install qwen-asr. VRAM ~4 ГБ в bf16.
+    """
+
+    def __init__(self, model_name: str = "Qwen/Qwen3-ASR-1.7B", device: str = "cuda",
+                 language: str = "ja", max_new_tokens: int = 256, **_ignored):
+        self.model_name = model_name
+        self.device = device
+        self.language = language
+        self.max_new_tokens = max_new_tokens
+        self._model = None
+        self._hallucination_re = re.compile("|".join(HALLUCINATION_PATTERNS), re.IGNORECASE)
+
+    def load(self) -> None:
+        import torch
+        from qwen_asr import Qwen3ASRModel
+
+        dev = "cuda:0" if self.device.startswith("cuda") else "cpu"
+        self._model = Qwen3ASRModel.from_pretrained(
+            self.model_name,
+            dtype=torch.bfloat16 if dev.startswith("cuda") else torch.float32,
+            device_map=dev,
+            max_inference_batch_size=1,
+            max_new_tokens=self.max_new_tokens,
+        )
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int = 16000,
+                   start_time: float = 0.0, end_time: float = 0.0) -> Optional[TranscriptionResult]:
+        if self._model is None:
+            self.load()
+        lang = None if self.language == "auto" else QWEN_LANG.get(self.language, self.language)
+        audio = np.asarray(audio, dtype=np.float32)
+        results = self._model.transcribe(audio=(audio, sample_rate), language=lang)
+        if not results:
+            return None
+        text = (results[0].text or "").strip()
+        if not text or self._hallucination_re.search(text) or WhisperTranscriber._is_repetition(text):
+            return None
+        return TranscriptionResult(
+            text=text,
+            language=(results[0].language or self.language or "unknown"),
+            start_time=start_time,
+            end_time=end_time,
+            confidence=0.0,
+        )
+
+
+def make_transcriber(cfg_t):
+    """Фабрика по transcription.backend: 'whisper' (по умолчанию) или 'qwen3-asr'."""
+    backend = getattr(cfg_t, "backend", "whisper")
+    if backend == "qwen3-asr":
+        return Qwen3ASRTranscriber(
+            model_name=getattr(cfg_t, "qwen_model", "Qwen/Qwen3-ASR-1.7B"),
+            device=cfg_t.device, language=cfg_t.language,
+        )
+    return WhisperTranscriber(
+        model_name=cfg_t.model, device=cfg_t.device, compute_type=cfg_t.compute_type,
+        language=cfg_t.language, beam_size=cfg_t.beam_size,
+        initial_prompt=getattr(cfg_t, "initial_prompt", ""),
+    )

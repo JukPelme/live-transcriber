@@ -22,7 +22,7 @@ from live_transcriber.diarizer import HybridDiarizer, SpeakerSegment
 from live_transcriber.file_input import FileAudioSource
 from live_transcriber.output import SessionOutput
 from live_transcriber.overlay import SubtitleOverlay
-from live_transcriber.transcriber import WhisperTranscriber
+from live_transcriber.transcriber import make_transcriber
 from live_transcriber.translator import NLLBTranslator
 from live_transcriber.vad import SileroVAD
 
@@ -32,6 +32,7 @@ def main():
     parser.add_argument("file", help="Путь к аудио-файлу (WAV, MP3, FLAC, OGG)")
     parser.add_argument("-c", "--config", default="config.yaml", help="Конфиг")
     parser.add_argument("--model", default=None, help="Модель Whisper")
+    parser.add_argument("--asr", default=None, choices=["whisper", "qwen3-asr"], help="Движок распознавания")
     parser.add_argument("--language", default=None, help="Язык (ru/ja/en/auto)")
     parser.add_argument("--translate", default=None, metavar="SRC:TGT", help="Перевод, напр. ja:ru")
     parser.add_argument("--no-translate", action="store_true", help="Выключить перевод из конфига")
@@ -47,6 +48,8 @@ def main():
     cfg = load_config(args.config)
     if args.model:
         cfg.transcription.model = args.model
+    if args.asr:
+        cfg.transcription.backend = args.asr
     if args.language:
         cfg.transcription.language = args.language
     if args.translate:
@@ -74,13 +77,7 @@ def main():
     )
 
     print(f"Загрузка Whisper ({cfg.transcription.model}, {cfg.transcription.language})...")
-    transcriber = WhisperTranscriber(
-        model_name=cfg.transcription.model,
-        device=cfg.transcription.device,
-        compute_type=cfg.transcription.compute_type,
-        language=cfg.transcription.language,
-        beam_size=cfg.transcription.beam_size,
-    )
+    transcriber = make_transcriber(cfg.transcription)
     transcriber.load()
 
     translator = None

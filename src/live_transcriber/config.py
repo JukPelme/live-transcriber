@@ -35,6 +35,9 @@ class TranscriptionConfig:
     compute_type: str = "float16"
     language: str = "ru"
     beam_size: int = 5
+    # "whisper" (faster-whisper) | "qwen3-asr" (пакет qwen-asr, точнее на японском, без подсказок)
+    backend: str = "whisper"
+    qwen_model: str = "Qwen/Qwen3-ASR-1.7B"
     # Подсказка Whisper: имена, термины, стиль. Сильно помогает с редкими словами (ホロライブ, 吾輩)
     initial_prompt: str = ""
 

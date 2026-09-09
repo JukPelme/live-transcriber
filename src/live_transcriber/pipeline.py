@@ -17,7 +17,7 @@ from .config import AppConfig
 from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
-from .transcriber import WhisperTranscriber, TranscriptionResult
+from .transcriber import WhisperTranscriber, TranscriptionResult, make_transcriber
 from .translator import NLLBTranslator
 from .vad import SileroVAD, SpeechSegment
 from .source_monitor import SourceMonitor
@@ -117,15 +117,8 @@ class Pipeline:
             sample_rate=cfg.audio.sample_rate,
         )
 
-        self._print_status("Загрузка Whisper модели...")
-        self._transcriber = WhisperTranscriber(
-            model_name=cfg.transcription.model,
-            device=cfg.transcription.device,
-            compute_type=cfg.transcription.compute_type,
-            language=cfg.transcription.language,
-            beam_size=cfg.transcription.beam_size,
-            initial_prompt=cfg.transcription.initial_prompt,
-        )
+        self._print_status(f"Загрузка ASR: {cfg.transcription.qwen_model if cfg.transcription.backend == 'qwen3-asr' else cfg.transcription.model}...")
+        self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
 
         # 2b. Перевод — грузим сразу, чтобы первая реплика не ждала модель

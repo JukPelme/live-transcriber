@@ -78,6 +78,7 @@ class App:
             "config": self.v_config.get(),
             "device": self.v_device.get(),
             "model": self.v_model.get(),
+            "asr": self.v_asr.get(),
             "language": self.v_lang.get(),
             "translate": self.v_translate.get(),
             "tgt_lang": self.v_tgt.get(),
@@ -105,6 +106,7 @@ class App:
         self.v_config.set(s.get("config", default_cfg))
         self.v_device.set(s.get("device", "(по умолчанию)"))
         self.v_model.set(s.get("model", "large-v3-turbo"))
+        self.v_asr.set(s.get("asr", "whisper"))
         self.v_lang.set(s.get("language", "ja"))
         self.v_translate.set(s.get("translate", True))
         self.v_tgt.set(s.get("tgt_lang", "ru"))
@@ -186,7 +188,13 @@ class App:
         row(0, "Конфиг", self.cb_config)
         self.cb_device = ttk.Combobox(box, textvariable=self.v_device, state="readonly", values=["(по умолчанию)"])
         row(1, "Устройство вывода", self.cb_device)
-        row(2, "Модель Whisper", ttk.Combobox(box, textvariable=self.v_model, values=WHISPER_MODELS))
+        self.v_asr = tk.StringVar()
+        ar = ttk.Frame(box)
+        ttk.Radiobutton(ar, text="Whisper", variable=self.v_asr, value="whisper").pack(side="left")
+        ttk.Combobox(ar, textvariable=self.v_model, values=WHISPER_MODELS, width=16).pack(side="left", padx=(4, 14))
+        ttk.Radiobutton(ar, text="Qwen3-ASR 1.7B (точнее на ja, pip install qwen-asr)", variable=self.v_asr,
+                        value="qwen3-asr").pack(side="left")
+        row(2, "Распознавание", ar)
         row(3, "Язык речи", ttk.Combobox(box, textvariable=self.v_lang, values=LANGS, width=8))
         tr = ttk.Frame(box)
         ttk.Checkbutton(tr, text="Переводить на", variable=self.v_translate).pack(side="left")
@@ -293,6 +301,7 @@ class App:
         dev = self.v_device.get()
         cfg.audio.device = None if dev.startswith("(") else dev
         cfg.transcription.model = self.v_model.get().strip() or cfg.transcription.model
+        cfg.transcription.backend = self.v_asr.get() or "whisper"
         cfg.transcription.language = self.v_lang.get().strip() or cfg.transcription.language
         cfg.translation.enabled = bool(self.v_translate.get())
         if cfg.translation.enabled:
@@ -339,7 +348,8 @@ class App:
             mt = (f" → {cfg.translation.tgt_lang} (LLM {cfg.translation.llm_base_url})"
                   if cfg.translation.backend == "llm"
                   else f" → {cfg.translation.tgt_lang} ({cfg.translation.model.split('/')[-1]})")
-        self._append(f"Старт: {cfg.transcription.model} / {cfg.transcription.language}{mt}", "status")
+        asr = cfg.transcription.qwen_model.split("/")[-1] if cfg.transcription.backend == "qwen3-asr" else cfg.transcription.model
+        self._append(f"Старт: {asr} / {cfg.transcription.language}{mt}", "status")
 
         from .overlay import SubtitleOverlay
         from .pipeline import Pipeline

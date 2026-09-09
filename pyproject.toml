@@ -23,6 +23,9 @@ dependencies = [
     "comtypes>=1.2.0; sys_platform=='win32'",
 ]
 
+[project.optional-dependencies]
+qwen = ["qwen-asr"]
+
 [project.scripts]
 live-transcriber = "live_transcriber.cli:main"
 

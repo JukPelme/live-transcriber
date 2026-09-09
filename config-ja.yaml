@@ -20,7 +20,10 @@ vad:
   max_speech_s: 8.0
 
 transcription:
-  # turbo: в 2-3 раза быстрее large-v3, японский держит. Если качество не устроит — "large-v3"
+  # Движок: "whisper" | "qwen3-asr" (Qwen3-ASR-1.7B: на японском ~25% меньше ошибок, чем turbo; pip install qwen-asr)
+  backend: "whisper"
+  qwen_model: "Qwen/Qwen3-ASR-1.7B"
+  # turbo и large-v3 на японском дали одинаковые ошибки (проверено 09.09) — large-v3 не стоит задержки
   model: "large-v3-turbo"
   device: "auto"
   compute_type: "float16"
