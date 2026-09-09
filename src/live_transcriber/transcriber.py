@@ -63,7 +63,9 @@ class WhisperTranscriber:
 
     def __init__(self, model_name: str = "large-v3", device: str = "cuda",
                  compute_type: str = "float16", language: str = "ru",
-                 beam_size: int = 5, initial_prompt: str = ""):
+                 beam_size: int = 5, initial_prompt: str = "",
+                 rolling_context: bool = True, rolling_tail_chars: int = 40,
+                 prompt_max_chars: int = 110):
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
@@ -72,7 +74,11 @@ class WhisperTranscriber:
         self.initial_prompt = initial_prompt or None
         # Скользящий контекст: хвост предыдущей реплики подаётся в подсказку следующей.
         # Whisper тогда реже рвёт слова на стыках сегментов и держит имена. Сброс — reset_context().
-        self.rolling_context = True
+        self.rolling_context = rolling_context
+        self.rolling_tail_chars = rolling_tail_chars
+        # Whisper держит ~220 токенов подсказки; длинная подсказка начинает «подгонять» звук под текст.
+        # Имена режем до prompt_max_chars (первые — важнее), хвост контекста — до rolling_tail_chars.
+        self.prompt_max_chars = prompt_max_chars
         self._last_text: str = ""
         self._model = None
         self._hallucination_re = re.compile(
@@ -156,12 +162,16 @@ class WhisperTranscriber:
         return bool(self._hallucination_re.search(text))
 
     def _build_prompt(self) -> Optional[str]:
-        """Имена/термины + хвост предыдущей реплики (≤80 символов). Лимит промпта whisper ~224 токена."""
+        """Имена/термины (обрезанные) + хвост предыдущей реплики. Лимит промпта whisper ~224 токена."""
         parts = []
         if self.initial_prompt:
-            parts.append(self.initial_prompt)
+            names = self.initial_prompt
+            if len(names) > self.prompt_max_chars:
+                cut = names[: self.prompt_max_chars]
+                names = cut[: cut.rfind("、") + 1] if "、" in cut else cut
+            parts.append(names)
         if self.rolling_context and self._last_text:
-            parts.append(self._last_text[-80:])
+            parts.append(self._last_text[-self.rolling_tail_chars:])
         return " ".join(parts) if parts else None
 
     def reset_context(self) -> None:
@@ -251,4 +261,7 @@ def make_transcriber(cfg_t):
         model_name=cfg_t.model, device=cfg_t.device, compute_type=cfg_t.compute_type,
         language=cfg_t.language, beam_size=cfg_t.beam_size,
         initial_prompt=getattr(cfg_t, "initial_prompt", ""),
+        rolling_context=getattr(cfg_t, "rolling_context", True),
+        rolling_tail_chars=getattr(cfg_t, "rolling_tail_chars", 40),
+        prompt_max_chars=getattr(cfg_t, "prompt_max_chars", 110),
     )

@@ -79,6 +79,7 @@ class App:
             "device": self.v_device.get(),
             "model": self.v_model.get(),
             "asr": self.v_asr.get(),
+            "rolling": self.v_rolling.get(),
             "language": self.v_lang.get(),
             "translate": self.v_translate.get(),
             "tgt_lang": self.v_tgt.get(),
@@ -107,6 +108,7 @@ class App:
         self.v_device.set(s.get("device", "(по умолчанию)"))
         self.v_model.set(s.get("model", "large-v3-turbo"))
         self.v_asr.set(s.get("asr", "whisper"))
+        self.v_rolling.set(s.get("rolling", True))
         self.v_lang.set(s.get("language", "ja"))
         self.v_translate.set(s.get("translate", True))
         self.v_tgt.set(s.get("tgt_lang", "ru"))
@@ -192,8 +194,9 @@ class App:
         ar = ttk.Frame(box)
         ttk.Radiobutton(ar, text="Whisper", variable=self.v_asr, value="whisper").pack(side="left")
         ttk.Combobox(ar, textvariable=self.v_model, values=WHISPER_MODELS, width=16).pack(side="left", padx=(4, 14))
-        ttk.Radiobutton(ar, text="Qwen3-ASR 1.7B (точнее на ja, pip install qwen-asr)", variable=self.v_asr,
-                        value="qwen3-asr").pack(side="left")
+        ttk.Radiobutton(ar, text="Qwen3-ASR 1.7B", variable=self.v_asr, value="qwen3-asr").pack(side="left")
+        self.v_rolling = tk.BooleanVar()
+        ttk.Checkbutton(ar, text="контекст", variable=self.v_rolling).pack(side="left", padx=(14, 0))
         row(2, "Распознавание", ar)
         row(3, "Язык речи", ttk.Combobox(box, textvariable=self.v_lang, values=LANGS, width=8))
         tr = ttk.Frame(box)
@@ -338,6 +341,7 @@ class App:
         cfg.audio.device = None if dev.startswith("(") else dev
         cfg.transcription.model = self.v_model.get().strip() or cfg.transcription.model
         cfg.transcription.backend = self.v_asr.get() or "whisper"
+        cfg.transcription.rolling_context = bool(self.v_rolling.get())
         cfg.transcription.language = self.v_lang.get().strip() or cfg.transcription.language
         cfg.translation.enabled = bool(self.v_translate.get())
         if cfg.translation.enabled:

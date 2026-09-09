@@ -40,6 +40,11 @@ class TranscriptionConfig:
     qwen_model: str = "Qwen/Qwen3-ASR-1.7B"
     # Подсказка Whisper: имена, термины, стиль. Сильно помогает с редкими словами (ホロライブ, 吾輩)
     initial_prompt: str = ""
+    # Хвост предыдущей реплики в подсказке следующей. Помогает на связной речи, может мешать при длинном списке имён
+    rolling_context: bool = True
+    rolling_tail_chars: int = 40
+    # Максимум символов имён в подсказке whisper (остальное — только для LLM)
+    prompt_max_chars: int = 110
 
 
 @dataclass
