@@ -91,6 +91,9 @@ class App:
             "show_original": self.v_show_orig.get(),
             "domain": self.v_domain.get(),
             "names": self.v_names.get(),
+            "spk_on": self.v_spk_on.get(),
+            "spk_profile": self.v_spk_profile.get(),
+            "spk_thr": self.v_spk_thr.get(),
             "geometry": self.root.geometry(),
         }
         try:
@@ -120,6 +123,9 @@ class App:
         self.v_show_orig.set(s.get("show_original", True))
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
+        self.v_spk_on.set(s.get("spk_on", False))
+        self.v_spk_thr.set(float(s.get("spk_thr", 0.40)))
+        self._refresh_profiles(s.get("spk_profile", ""))
         if s.get("geometry"):
             try:
                 self.root.geometry(s["geometry"])
@@ -223,12 +229,27 @@ class App:
         self.v_domain = tk.StringVar(); self.v_names = tk.StringVar()
         row(9, "Контекст стрима", ttk.Entry(box, textvariable=self.v_domain))
         row(10, "Имена и термины", ttk.Entry(box, textvariable=self.v_names))
+        # Фильтр голоса стримера: чужие голоса (бот-озвучка чата, гости) не распознаются
+        self.v_spk_on = tk.BooleanVar(); self.v_spk_profile = tk.StringVar(); self.v_spk_thr = tk.DoubleVar()
+        sp = ttk.Frame(box)
+        ttk.Checkbutton(sp, text="только стример", variable=self.v_spk_on, command=self._on_spk_change).pack(side="left")
+        self.cb_profile = ttk.Combobox(sp, textvariable=self.v_spk_profile, state="readonly", width=16)
+        self.cb_profile.pack(side="left", padx=(8, 4))
+        ttk.Label(sp, text="порог").pack(side="left")
+        self.sb_thr = ttk.Spinbox(sp, from_=0.20, to=0.80, increment=0.05, textvariable=self.v_spk_thr, width=5,
+                                  command=self._on_spk_change)
+        self.sb_thr.pack(side="left", padx=(2, 8))
+        self.btn_enroll = ttk.Button(sp, text="Записать голос (20с)", command=self._on_enroll)
+        self.btn_enroll.pack(side="left")
+        row(11, "Голос стримера", sp)
         ttk.Label(box, text="Контекст: кто говорит (пол!), о чём, игра — одной фразой. Имена: через запятую, "
                             "по-японски, при желании «имя=перевод». Пусто = из yaml.\n"
                             "LLM: LM Studio → Developer → Start Server. Модель пустая = первая с сервера. "
-                            "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.",
+                            "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
+                            "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
+                            "Порог: её голос ~0.5-0.7, бот ~0.2-0.35; пропуски видны в логе серым.",
                   style="Dim.TLabel", justify="left", wraplength=520).grid(
-            row=11, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
+            row=12, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
@@ -353,6 +374,10 @@ class App:
             cfg.translation.llm_model = self.v_llm_model.get().strip()
         cfg.overlay.enabled = bool(self.v_overlay.get())
         cfg.overlay.show_original = bool(self.v_show_orig.get())
+        cfg.speaker.enabled = bool(self.v_spk_on.get())
+        cfg.speaker.threshold = float(self.v_spk_thr.get() or 0.40)
+        prof = self.v_spk_profile.get().strip()
+        cfg.speaker.profile = str(self.project_dir / cfg.speaker.profiles_dir / f"{prof}.json") if prof and prof != "(нет)" else ""
         domain = self.v_domain.get().strip()
         if domain:
             cfg.translation.domain = domain
@@ -446,6 +471,42 @@ class App:
         if self.pipeline and self.running:
             self.pipeline.add_marker()
 
+    def _refresh_profiles(self, select: str = "") -> None:
+        pdir = self.project_dir / "profiles"
+        names = sorted(p.stem for p in pdir.glob("*.json")) if pdir.exists() else []
+        self.cb_profile["values"] = ["(нет)"] + names
+        self.v_spk_profile.set(select if select in names else (names[0] if names else "(нет)"))
+
+    def _on_spk_change(self) -> None:
+        """Галочка/порог применяются на лету, без перезапуска."""
+        if self.pipeline and self.running:
+            try:
+                self.pipeline.set_speaker_filter(bool(self.v_spk_on.get()), float(self.v_spk_thr.get()))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_enroll(self) -> None:
+        if not (self.pipeline and self.running):
+            self._append("Запись голоса: сначала Старт, потом нажми в момент, когда говорит только стример", "err")
+            return
+        if self.pipeline.enrolling:
+            self.pipeline.cancel_enroll()
+            self.btn_enroll.configure(text="Записать голос (20с)")
+            self._append("Запись голоса отменена", "status")
+            return
+        from tkinter import simpledialog
+        name = simpledialog.askstring("Голос стримера", "Имя профиля (латиницей, без пробелов):",
+                                      initialvalue="warabi", parent=self.root)
+        if not name:
+            return
+        name = "".join(ch for ch in name.strip() if ch.isalnum() or ch in "-_") or "streamer"
+
+        def done(path):
+            self._events.put(("enrolled", path))
+
+        if self.pipeline.start_enroll(name, on_done=done):
+            self.btn_enroll.configure(text="Отменить запись")
+
     def _on_toggle_overlay(self) -> None:
         if self.pipeline and self.running:
             self.pipeline.toggle_overlay()
@@ -494,6 +555,7 @@ class App:
                 b.configure(state="normal")
             self.btn_ovl.configure(state="normal" if self.overlay else "disabled")
         elif kind == "stopped":
+            self.btn_enroll.configure(text="Записать голос (20с)")
             self.running, self.starting = False, False
             self.pipeline = None
             self._set_status("Остановлено", FG)
@@ -515,6 +577,13 @@ class App:
                 self.v_device.set(payload[0])
         elif kind == "gpu":
             self.lbl_gpu.configure(text=payload)
+        elif kind == "enrolled":
+            self.btn_enroll.configure(text="Записать голос (20с)")
+            name = Path(str(payload)).stem
+            self._refresh_profiles(name)
+            self.v_spk_on.set(True)
+            self._on_spk_change()
+            self._append(f"Профиль «{name}» сохранён и включён. Пропуски чужих голосов — серым в логе", "status")
 
     def run(self) -> None:
         self.root.mainloop()

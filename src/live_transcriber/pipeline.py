@@ -8,6 +8,7 @@ import signal
 import sys
 import threading
 import warnings
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -17,6 +18,7 @@ from .config import AppConfig
 from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
+from .speaker import SpeakerEmbedder, VoiceEnroller, VoiceProfile
 from .transcriber import WhisperTranscriber, TranscriptionResult, make_transcriber
 from .translator import NLLBTranslator
 from .vad import SileroVAD, SpeechSegment
@@ -78,6 +80,13 @@ class Pipeline:
         self._output: Optional[SessionOutput] = None
         self._translator: Optional[NLLBTranslator] = None
         self._overlay: Optional[SubtitleOverlay] = None
+        # Фильтр голоса стримера
+        self._embedder: Optional[SpeakerEmbedder] = None
+        self._profile: Optional[VoiceProfile] = None
+        self._enroller: Optional[VoiceEnroller] = None
+        self._enroll_name: str = ""
+        self._enroll_done_cb = None
+        self.dropped_segments: int = 0
 
         # Потоки
         self._vad_thread: Optional[threading.Thread] = None
@@ -176,6 +185,25 @@ class Pipeline:
             )
             self._overlay.start()
             self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ"))
+
+        # 2d. Отпечаток голоса стримера (фильтр чужих голосов / бота-озвучки)
+        if cfg.speaker.enabled or cfg.speaker.profile:
+            try:
+                self._embedder = SpeakerEmbedder(model_dir=cfg.speaker.model_dir, sample_rate=cfg.audio.sample_rate)
+                self._print_status("Загрузка модели голоса (WeSpeaker ONNX, 26 МБ)...")
+                self._embedder.load()
+                if cfg.speaker.profile:
+                    self._profile = VoiceProfile.load(cfg.speaker.profile)
+                    if self._profile.features != self._embedder.features:
+                        self._print_status(f"ВНИМАНИЕ: профиль записан признаками «{self._profile.features}», сейчас "
+                                           f"«{self._embedder.features}» — перезапиши голос")
+                    self._profile.threshold = cfg.speaker.threshold
+                    self._print_status(f"Фильтр голоса: {self._profile.name}, порог {self._profile.threshold:.2f}"
+                                       + ("" if cfg.speaker.enabled else " (выключен)"))
+            except Exception as e:  # noqa: BLE001
+                self._print_status(f"Фильтр голоса не поднялся: {e}")
+                self._embedder = None
+                self._profile = None
 
         # 3. Мониторинг источников
         self._source_monitor = SourceMonitor(poll_interval=1.0)
@@ -414,6 +442,29 @@ class Pipeline:
         if not self._running:
             return
 
+        # Отпечаток голоса: запись профиля и/или фильтр. Считаем до whisper — экономим GPU
+        if self._embedder is not None and (self._enroller is not None or
+                                           (self._profile is not None and self.config.speaker.enabled)):
+            try:
+                emb = self._embedder.embed(segment.audio)
+            except Exception as e:  # noqa: BLE001
+                emb = None
+                if self._debug:
+                    self._print_status(f"  speaker error: {e}")
+            if self._enroller is not None:
+                if emb is not None:
+                    self._enroller.add(segment.audio, segment.sample_rate)
+                self._print_status(f"Запись голоса: {self._enroller.seconds:.0f}/{self._enroller.min_seconds:.0f} с")
+                if self._enroller.done:
+                    self._finish_enroll()
+            elif self._profile is not None and self.config.speaker.enabled and emb is not None:
+                sim = self._profile.similarity(emb)
+                if sim < self._profile.threshold:
+                    self.dropped_segments += 1
+                    dur = segment.end_time - segment.start_time
+                    self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {self._profile.threshold:.2f}")
+                    return
+
         result = self._transcriber.transcribe(
             audio=segment.audio,
             sample_rate=segment.sample_rate,
@@ -474,6 +525,57 @@ class Pipeline:
                 q.get_nowait()
             except queue.Empty:
                 break
+
+    # ---------------------------------------------------------- голос
+    def start_enroll(self, name: str, on_done=None) -> bool:
+        """Начать запись отпечатка: следующие ~enroll_seconds речи усредняются в профиль <name>."""
+        if self._embedder is None:
+            try:
+                self._embedder = SpeakerEmbedder(model_dir=self.config.speaker.model_dir,
+                                                 sample_rate=self.config.audio.sample_rate)
+                self._embedder.load()
+            except Exception as e:  # noqa: BLE001
+                self._print_status(f"Модель голоса не поднялась: {e}")
+                return False
+        self._enroll_name = name.strip() or "streamer"
+        self._enroll_done_cb = on_done
+        self._enroller = VoiceEnroller(self._embedder, min_seconds=self.config.speaker.enroll_seconds)
+        self._print_status(f"Запись голоса «{self._enroll_name}»: говорить должен только стример, "
+                           f"нужно ~{self.config.speaker.enroll_seconds:.0f} с речи")
+        return True
+
+    def cancel_enroll(self) -> None:
+        self._enroller = None
+
+    def _finish_enroll(self) -> None:
+        enr, self._enroller = self._enroller, None
+        prof = enr.build(self._enroll_name, threshold=self.config.speaker.threshold)
+        if prof is None:
+            self._print_status("Запись голоса не удалась: речи не было")
+            return
+        pdir = Path(self.config.speaker.profiles_dir)
+        pdir.mkdir(parents=True, exist_ok=True)
+        path = pdir / f"{self._enroll_name}.json"
+        prof.save(path)
+        self._profile = prof
+        self.config.speaker.profile = str(path)
+        self._print_status(f"Голос записан: {path} ({prof.n_samples} кусков, {enr.seconds:.0f} с)")
+        if self._enroll_done_cb:
+            try:
+                self._enroll_done_cb(str(path))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def set_speaker_filter(self, enabled: bool, threshold: Optional[float] = None) -> None:
+        self.config.speaker.enabled = enabled
+        if threshold is not None:
+            self.config.speaker.threshold = threshold
+            if self._profile is not None:
+                self._profile.threshold = threshold
+
+    @property
+    def enrolling(self) -> bool:
+        return self._enroller is not None
 
     def toggle_overlay(self) -> None:
         """Показать/скрыть оверлей (для GUI)."""

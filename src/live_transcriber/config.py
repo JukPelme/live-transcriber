@@ -92,6 +92,19 @@ class TranslationConfig:
 
 
 @dataclass
+class SpeakerConfig:
+    """Фильтр «только голос стримера»: сегменты, не похожие на отпечаток, не распознаются."""
+    enabled: bool = False
+    # Файл профиля (profiles/<имя>.json). Пусто = фильтр не работает, даже если enabled
+    profile: str = ""
+    # Косинусная похожесть 0..1. Живой голос стримера ~0.5-0.75, бот-озвучка ~0.2-0.35 (замер 09.09)
+    threshold: float = 0.40
+    enroll_seconds: float = 20.0
+    profiles_dir: str = "profiles"
+    model_dir: str = "models"
+
+
+@dataclass
 class OverlayConfig:
     enabled: bool = False
     lines: int = 3
@@ -117,6 +130,7 @@ class AppConfig:
     output: OutputConfig = field(default_factory=OutputConfig)
     translation: TranslationConfig = field(default_factory=TranslationConfig)
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
+    speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
 
 
 def _merge(dc_class, data: dict):
@@ -144,6 +158,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         output=_merge(OutputConfig, raw.get("output")),
         translation=_merge(TranslationConfig, raw.get("translation")),
         overlay=_merge(OverlayConfig, raw.get("overlay")),
+        speaker=_merge(SpeakerConfig, raw.get("speaker")),
     )
 
 

@@ -87,3 +87,10 @@ overlay:
   position: "bottom"
   margin_px: 80
   width_ratio: 0.8
+
+speaker:
+  # Фильтр «только голос стримера» (бот-озвучка чата, гости — не распознаются). Профиль пишется кнопкой в приложении
+  enabled: false
+  profile: ""
+  threshold: 0.40
+  enroll_seconds: 20.0

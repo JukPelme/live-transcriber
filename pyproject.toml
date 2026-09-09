@@ -21,6 +21,7 @@ dependencies = [
     "sacremoses>=0.1.1",
     "pycaw>=20230407; sys_platform=='win32'",
     "comtypes>=1.2.0; sys_platform=='win32'",
+    "onnxruntime>=1.16",
 ]
 
 [project.optional-dependencies]
