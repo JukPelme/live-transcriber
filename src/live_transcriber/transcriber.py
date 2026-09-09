@@ -24,16 +24,23 @@ HALLUCINATION_PATTERNS = [
     r"[Мм]узыка",
     r"^\.\.\.$",
     r"^\.+$",
-    # Японские галлюцинации Whisper (концовки YouTube-роликов из обучающих данных)
-    r"ご視聴ありがとうございました",
-    r"ご視聴ありがとうございます",
+    # Титры-галлюцинации whisper по-японски (полная форма). Короткие фразы см. JA_SHORT_HALLUCINATIONS
+    r"^字幕[:：]",
+    r"字幕(製作|作成|提供|翻訳)",
+    r"^翻訳[:：]",
+]
+
+# Японские концовки роликов, которые whisper дописывает в тишине. Реальная речь тоже может их содержать
+# («高評価お願いします» стример говорит сам), поэтому режем ТОЛЬКО короткие сегменты, где кроме них ничего нет.
+JA_SHORT_HALLUCINATIONS = [
+    r"ご視聴ありがとうございま(した|す)",
     r"チャンネル登録",
     r"高評価",
     r"最後まで(ご覧|見て)(いただき|くださり|くれて)",
-    r"字幕",
     r"^おやすみなさい[。！]?$",
     r"^おしまい[。]?$",
 ]
+JA_SHORT_MAX_CHARS = 22
 
 # Минимальный порог уверенности (ниже = скорее всего галлюцинация)
 MIN_LOG_PROB = -1.0
@@ -84,6 +91,7 @@ class WhisperTranscriber:
         self._hallucination_re = re.compile(
             "|".join(HALLUCINATION_PATTERNS), re.IGNORECASE
         )
+        self._ja_short_re = re.compile("|".join(JA_SHORT_HALLUCINATIONS))
 
     def load(self) -> None:
         """Загружает модель (отложенная инициализация)."""
@@ -158,8 +166,11 @@ class WhisperTranscriber:
         )
 
     def _is_hallucination(self, text: str) -> bool:
-        """Проверяет текст на известные галлюцинации."""
-        return bool(self._hallucination_re.search(text))
+        """Известные галлюцинации: полные паттерны всегда, японские концовки — только в коротких сегментах."""
+        if self._hallucination_re.search(text):
+            return True
+        compact = text.replace(" ", "")
+        return len(compact) <= JA_SHORT_MAX_CHARS and bool(self._ja_short_re.search(compact))
 
     def _build_prompt(self) -> Optional[str]:
         """Имена/термины (обрезанные) + хвост предыдущей реплики. Лимит промпта whisper ~224 токена."""
@@ -214,6 +225,7 @@ class Qwen3ASRTranscriber:
         self.max_new_tokens = max_new_tokens
         self._model = None
         self._hallucination_re = re.compile("|".join(HALLUCINATION_PATTERNS), re.IGNORECASE)
+        self._ja_short_re = re.compile("|".join(JA_SHORT_HALLUCINATIONS))
 
     def load(self) -> None:
         import torch
@@ -238,7 +250,11 @@ class Qwen3ASRTranscriber:
         if not results:
             return None
         text = (results[0].text or "").strip()
-        if not text or self._hallucination_re.search(text) or WhisperTranscriber._is_repetition(text):
+        if not text or WhisperTranscriber._is_repetition(text):
+            return None
+        if self._hallucination_re.search(text) or (
+            len(text) <= JA_SHORT_MAX_CHARS and self._ja_short_re.search(text)
+        ):
             return None
         return TranscriptionResult(
             text=text,
