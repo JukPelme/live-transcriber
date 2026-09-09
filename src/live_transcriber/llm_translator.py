@@ -54,7 +54,15 @@ class LLMTranslator:
         self.context_lines = max(0, context_lines)
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.big_max_tokens = 1500          # бюджет, если сервер не даёт выключить thinking
         self.timeout_s = timeout_s
+        self._budget = max_tokens
+        self._cut_by_thinking = False
+
+        # LM Studio: родной /api/v1/chat умеет reasoning:"off", OpenAI-совместимый /v1 — нет.
+        # Включаем для локального сервера, при 404/ошибке откатываемся на /v1/chat/completions.
+        m = re.match(r"^(https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?)/v1/?$", self.base_url)
+        self._native_url: Optional[str] = f"{m.group(1)}/api/v1/chat" if m else None
 
         self._history: deque[tuple[str, str]] = deque(maxlen=self.context_lines)
         self._lock = threading.Lock()
@@ -110,38 +118,20 @@ class LLMTranslator:
             messages.append({"role": "assistant", "content": tgt})
         messages.append({"role": "user", "content": text})
 
-        body = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
-            "stream": False,
-            # Выключить «размышления» у Qwen3.x/Gemma: иначе они съедают max_tokens и content пустой.
-            # chat_template_kwargs — llama.cpp/LM Studio, reasoning — OpenRouter. Лишний ключ серверы игнорируют.
-            "chat_template_kwargs": {"enable_thinking": False},
-            "reasoning": {"enabled": False},
-        }
         t0 = time.perf_counter()
-        try:
-            req = urllib.request.Request(f"{self.base_url}/chat/completions",
-                                         data=json.dumps(body).encode(), headers=self._headers())
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
-                data = json.load(r)
-            choice = data["choices"][0]
-            out = choice["message"].get("content") or ""
-            if not out and choice.get("finish_reason") == "length":
-                self.last_error = ("модель потратила лимит на рассуждения (thinking). "
-                                   "Выключи reasoning в LM Studio или возьми модель без него")
-        except urllib.error.HTTPError as e:
-            try:
-                detail = e.read().decode("utf-8", "ignore")[:200]
-            except Exception:  # noqa: BLE001
-                detail = ""
-            self.last_error = f"HTTP {e.code}: {detail}"
+        out = self._request(messages, self._budget)
+        if out is None:
             return ""
-        except Exception as e:  # noqa: BLE001
-            self.last_error = str(e)
-            return ""
+        if not out and self._cut_by_thinking:
+            # Сервер проигнорировал флаги и модель думала вместо ответа. Даём большой бюджет:
+            # ответ придёт после размышлений (медленнее, но работает). Запоминаем на будущее.
+            self._budget = self.big_max_tokens
+            self.last_error = ("модель тратит токены на рассуждения (thinking), сервер флаги игнорирует. "
+                               "Пробую с большим бюджетом (медленно). Выключи «Enable Thinking» в LM Studio: "
+                               "правая панель модели → Inference")
+            out = self._request(messages, self._budget)
+            if out is None:
+                return ""
 
         out = self._clean(out)
         dt = time.perf_counter() - t0
@@ -151,6 +141,107 @@ class LLMTranslator:
             with self._lock:
                 self._history.append((text, out))
         return out
+
+    def _request(self, messages: list, max_tokens: int) -> Optional[str]:
+        """Один запрос. None = ошибка сети/HTTP (last_error заполнен), "" = пустой ответ."""
+        if self._native_url:
+            out = self._request_lmstudio(messages, max_tokens)
+            if out is not None:
+                return out
+            # родной API не сработал — дальше по OpenAI-пути
+        return self._request_openai(messages, max_tokens)
+
+    def _request_lmstudio(self, messages: list, max_tokens: int) -> Optional[str]:
+        """LM Studio /api/v1/chat с reasoning:"off". None = не вышло (и native отключаем, если это 404)."""
+        system = messages[0]["content"] if messages and messages[0]["role"] == "system" else ""
+        body = {
+            "model": self.model,
+            "system_prompt": system,
+            "input": [m for m in messages if m["role"] != "system"],
+            "reasoning": "off",
+            "temperature": self.temperature,
+            "max_output_tokens": max_tokens,
+            "store": False,
+            "stream": False,
+        }
+        try:
+            req = urllib.request.Request(self._native_url, data=json.dumps(body).encode(), headers=self._headers())
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode("utf-8", "ignore")[:300]
+            except Exception:  # noqa: BLE001
+                detail = ""
+            if e.code == 404:
+                self._native_url = None      # старый LM Studio без v1 API
+                return None
+            if "reasoning" in detail.lower():
+                # модель не поддерживает выключение reasoning — шлём без поля
+                body.pop("reasoning", None)
+                try:
+                    req = urllib.request.Request(self._native_url, data=json.dumps(body).encode(),
+                                                 headers=self._headers())
+                    with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
+                        data = json.load(r)
+                except Exception as e2:  # noqa: BLE001
+                    self.last_error = f"LM Studio API: {e2}"
+                    return None
+            else:
+                self.last_error = f"LM Studio API HTTP {e.code}: {detail}"
+                return None
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"LM Studio API: {e}"
+            return None
+
+        texts = []
+        for item in data.get("output", []):
+            if item.get("type") != "message":
+                continue
+            c = item.get("content", "")
+            if isinstance(c, list):
+                c = "".join(p.get("text", "") for p in c if isinstance(p, dict))
+            if c:
+                texts.append(c)
+        return "\n".join(texts)
+
+    def _request_openai(self, messages: list, max_tokens: int) -> Optional[str]:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+            # Выключить «размышления»: chat_template_kwargs — llama.cpp/LM Studio,
+            # reasoning — OpenRouter, reasoning_effort — часть OpenAI-совместимых серверов.
+            # Лишние ключи серверы игнорируют. Если игнорируют ВСЕ — сработает ретрай с большим бюджетом.
+            "chat_template_kwargs": {"enable_thinking": False},
+            "reasoning": {"enabled": False},
+            "reasoning_effort": "none",
+        }
+        self._cut_by_thinking = False
+        try:
+            req = urllib.request.Request(f"{self.base_url}/chat/completions",
+                                         data=json.dumps(body).encode(), headers=self._headers())
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
+                data = json.load(r)
+            choice = data["choices"][0]
+            msg = choice["message"]
+            out = msg.get("content") or ""
+            # Размышления могли прийти отдельным полем (LM Studio/OpenRouter) или внутри content
+            if not out and choice.get("finish_reason") == "length":
+                self._cut_by_thinking = True
+            return out
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode("utf-8", "ignore")[:200]
+            except Exception:  # noqa: BLE001
+                detail = ""
+            self.last_error = f"HTTP {e.code}: {detail}"
+            return None
+        except Exception as e:  # noqa: BLE001
+            self.last_error = str(e)
+            return None
 
     @staticmethod
     def _clean(s: str) -> str:
