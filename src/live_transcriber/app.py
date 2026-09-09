@@ -219,7 +219,10 @@ class App:
         row(5, "Движок перевода", be)
         self.v_llm_url = tk.StringVar(); self.v_llm_model = tk.StringVar()
         lf = ttk.Frame(be.master)
-        ttk.Entry(lf, textvariable=self.v_llm_url, width=28).pack(side="left")
+        # Пресеты: локально (VRAM ~7 ГБ) или OpenRouter (0 VRAM, +1.5 с лага, ~1-3 цента за стрим) — на время игры
+        ttk.Button(lf, text="LM Studio", width=9, command=lambda: self._llm_preset("lmstudio")).pack(side="left")
+        ttk.Button(lf, text="OpenRouter", width=10, command=lambda: self._llm_preset("openrouter")).pack(side="left", padx=(2, 6))
+        ttk.Entry(lf, textvariable=self.v_llm_url, width=24).pack(side="left")
         ttk.Label(lf, text=" модель:").pack(side="left")
         ttk.Entry(lf, textvariable=self.v_llm_model, width=22).pack(side="left", fill="x", expand=True)
         row(6, "LLM сервер", lf)
@@ -477,6 +480,19 @@ class App:
     def _on_marker(self) -> None:
         if self.pipeline and self.running:
             self.pipeline.add_marker()
+
+    def _llm_preset(self, which: str) -> None:
+        if which == "openrouter":
+            self.v_llm_url.set("https://openrouter.ai/api/v1")
+            self.v_llm_model.set("qwen/qwen3.5-9b")
+            if not os.environ.get("OPENROUTER_API_KEY"):
+                self._append("OPENROUTER_API_KEY не найден в переменных окружения: добавь и перезапусти приложение", "err")
+            else:
+                self._append("OpenRouter: ключ найден. Применится при следующем Старте", "status")
+        else:
+            self.v_llm_url.set("http://localhost:1234/v1")
+            self.v_llm_model.set("")
+            self._append("LM Studio: применится при следующем Старте", "status")
 
     def _refresh_profiles(self, select: str = "") -> None:
         pdir = self.project_dir / "profiles"
