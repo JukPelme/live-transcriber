@@ -141,6 +141,7 @@ class Pipeline:
                 tgt_lang=cfg.translation.tgt_lang,
                 glossary=cfg.translation.glossary,
                 domain=cfg.translation.domain,
+                names=cfg.transcription.initial_prompt,
                 context_lines=cfg.translation.llm_context_lines,
                 temperature=cfg.translation.llm_temperature,
                 timeout_s=cfg.translation.llm_timeout_s,

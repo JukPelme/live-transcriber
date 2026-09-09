@@ -87,6 +87,8 @@ class App:
             "llm_model": self.v_llm_model.get(),
             "overlay": self.v_overlay.get(),
             "show_original": self.v_show_orig.get(),
+            "domain": self.v_domain.get(),
+            "names": self.v_names.get(),
             "geometry": self.root.geometry(),
         }
         try:
@@ -112,6 +114,8 @@ class App:
         self.v_llm_model.set(s.get("llm_model", ""))
         self.v_overlay.set(s.get("overlay", True))
         self.v_show_orig.set(s.get("show_original", True))
+        self.v_domain.set(s.get("domain", ""))
+        self.v_names.set(s.get("names", ""))
         if s.get("geometry"):
             try:
                 self.root.geometry(s["geometry"])
@@ -204,10 +208,16 @@ class App:
         ttk.Checkbutton(ov, text="Субтитры поверх экрана", variable=self.v_overlay).pack(side="left")
         ttk.Checkbutton(ov, text="показывать оригинал", variable=self.v_show_orig).pack(side="left", padx=12)
         row(8, "Оверлей", ov)
-        ttk.Label(box, text="LLM: запусти LM Studio, загрузи модель, включи сервер (Developer → Start Server). "
-                            "Модель пустая = первая с сервера.\n"
-                            "Оверлей: тянуть мышью за текст, колесо — размер, ПКМ — меню.",
-                  style="Dim.TLabel", justify="left").grid(row=9, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
+        # Под конкретный стрим: кто говорит и имена. Идёт и в промпт LLM, и в подсказку Whisper
+        self.v_domain = tk.StringVar(); self.v_names = tk.StringVar()
+        row(9, "Контекст стрима", ttk.Entry(box, textvariable=self.v_domain))
+        row(10, "Имена и термины", ttk.Entry(box, textvariable=self.v_names))
+        ttk.Label(box, text="Контекст: кто говорит (пол!), о чём, игра — одной фразой. Имена: через запятую, "
+                            "по-японски, при желании «имя=перевод». Пусто = из yaml.\n"
+                            "LLM: LM Studio → Developer → Start Server. Модель пустая = первая с сервера. "
+                            "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.",
+                  style="Dim.TLabel", justify="left", wraplength=520).grid(
+            row=11, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
@@ -294,6 +304,20 @@ class App:
             cfg.translation.llm_model = self.v_llm_model.get().strip()
         cfg.overlay.enabled = bool(self.v_overlay.get())
         cfg.overlay.show_original = bool(self.v_show_orig.get())
+        domain = self.v_domain.get().strip()
+        if domain:
+            cfg.translation.domain = domain
+        names_raw = self.v_names.get().strip()
+        if names_raw:
+            # "吾輩=я (Коёри), ホロライブ=Hololive, クロヱ" → glossary + подсказка Whisper
+            names = [n.strip() for n in names_raw.replace("、", ",").split(",") if n.strip()]
+            gl = dict(cfg.translation.glossary)
+            for n in names:
+                k, _, v = n.partition("=")
+                if v.strip():
+                    gl[k.strip()] = v.strip()
+            cfg.translation.glossary = gl
+            cfg.transcription.initial_prompt = "、".join(n.partition("=")[0].strip() for n in names) + "。"
         cfg.output.console = False  # у pythonw нет stdout
         cfg.output.rich_console = False
         return cfg

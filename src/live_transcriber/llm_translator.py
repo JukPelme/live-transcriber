@@ -26,6 +26,7 @@ SYSTEM_TEMPLATE = """Ты синхронный переводчик живого
 Переводи РАЗГОВОРНО, коротко, как говорят стримеры. Сохраняй сленг и эмоции.
 {domain}
 Словарь (соблюдай строго): {glossary}
+Имена и термины, которые могут встретиться (распознавание речи их иногда коверкает — восстанавливай по смыслу): {names}
 Правила:
 - Отвечай ТОЛЬКО переводом последней реплики, одной строкой, без кавычек и пояснений.
 - Обрывок фразы переводи как обрывок, не додумывай смысл.
@@ -42,7 +43,7 @@ class LLMTranslator:
     def __init__(self, base_url: str = "http://localhost:1234/v1", model: str = "",
                  api_key: str = "", api_key_env: str = "",
                  src_lang: str = "ja", tgt_lang: str = "ru",
-                 glossary: Optional[dict[str, str]] = None, domain: str = "",
+                 glossary: Optional[dict[str, str]] = None, domain: str = "", names: str = "",
                  context_lines: int = 6, temperature: float = 0.2,
                  max_tokens: int = 120, timeout_s: float = 20.0):
         self.base_url = base_url.rstrip("/")
@@ -51,6 +52,7 @@ class LLMTranslator:
         self.src_lang, self.tgt_lang = src_lang, tgt_lang
         self.glossary = glossary or {}
         self.domain = domain
+        self.names = names
         self.context_lines = max(0, context_lines)
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -79,6 +81,7 @@ class LLMTranslator:
             tgt=LANG_NAMES.get(self.tgt_lang, self.tgt_lang),
             domain=f"Контекст стрима: {self.domain}" if self.domain else "",
             glossary=gl,
+            names=self.names.strip().rstrip("。") or "нет",
         )
 
     def load(self) -> None:
