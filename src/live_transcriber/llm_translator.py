@@ -68,6 +68,8 @@ class LLMTranslator:
         self.timeout_s = timeout_s
         self._budget = max_tokens
         self._cut_by_thinking = False
+        # Часть моделей (Gemini на OpenRouter) отвечает 400 на поля выключения reasoning — тогда шлём без них
+        self._no_reasoning_fields = False
 
         # LM Studio: родной /api/v1/chat умеет reasoning:"off", OpenAI-совместимый /v1 — нет.
         # Включаем для локального сервера, при 404/ошибке откатываемся на /v1/chat/completions.
@@ -231,13 +233,13 @@ class LLMTranslator:
             "temperature": self.temperature,
             "max_tokens": max_tokens,
             "stream": False,
+        }
+        if not self._no_reasoning_fields:
             # Выключить «размышления»: chat_template_kwargs — llama.cpp/LM Studio,
             # reasoning — OpenRouter, reasoning_effort — часть OpenAI-совместимых серверов.
-            # Лишние ключи серверы игнорируют. Если игнорируют ВСЕ — сработает ретрай с большим бюджетом.
-            "chat_template_kwargs": {"enable_thinking": False},
-            "reasoning": {"enabled": False},
-            "reasoning_effort": "none",
-        }
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+            body["reasoning"] = {"enabled": False}
+            body["reasoning_effort"] = "none"
         self._cut_by_thinking = False
         try:
             req = urllib.request.Request(f"{self.base_url}/chat/completions",
@@ -256,6 +258,10 @@ class LLMTranslator:
                 detail = e.read().decode("utf-8", "ignore")[:200]
             except Exception:  # noqa: BLE001
                 detail = ""
+            if e.code == 400 and not self._no_reasoning_fields:
+                # Модель не принимает поля reasoning — повторяем без них и запоминаем
+                self._no_reasoning_fields = True
+                return self._request_openai(messages, max_tokens)
             self.last_error = f"HTTP {e.code}: {detail}"
             return None
         except Exception as e:  # noqa: BLE001
