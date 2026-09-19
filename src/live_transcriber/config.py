@@ -128,7 +128,7 @@ class TwitchConfig:
 @dataclass
 class DiscordConfig:
     """Голосовой бот Discord: отдельный поток на участника, перевод с подписью, кто говорит."""
-    token_env: str = "DISCORD_VOICE_BOT_TOKEN"
+    token_env: str = "DISCORD_BOT_TOKEN"
     # Автовход в канал при старте (id голосового канала). 0 = ждать /join
     channel_id: int = 0
     # Твой user_id: твоя речь не переводится на русский (шаг 2: ru→ja озвучка)
