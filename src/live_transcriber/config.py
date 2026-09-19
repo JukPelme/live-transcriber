@@ -140,6 +140,8 @@ class DiscordConfig:
     user_langs: dict = field(default_factory=dict)
     # --- шаг 2: твоя речь (my_lang) → японский → бот озвучивает в канале
     speak: bool = False
+    # Пауза, после которой твоя фраза считается законченной (с). Больше = целые фразы, но дольше ждать
+    my_silence_s: float = 0.8
     # Перевод ru→ja: Gemini через OpenRouter (локальный Qwen ломает игровые термины). Ключ — OPENROUTER_API_KEY
     to_ja_base_url: str = "https://openrouter.ai/api/v1"
     to_ja_model: str = "google/gemini-3.8-flash"

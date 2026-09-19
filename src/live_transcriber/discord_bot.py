@@ -34,6 +34,37 @@ DISCORD_SR = 48000     # decoded Opus из Discord: 48 кГц, стерео, int
 TARGET_SR = 16000
 FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Silero VAD
 
+def _boost_thread(thread) -> None:
+    """Windows: поднять приоритет потока-плеера discord.py. Он должен слать кадр каждые 20 мс,
+    а whisper и VAD в соседних потоках его вытесняют — голос идёт рывками."""
+    if thread is None or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        tid = getattr(thread, "native_id", None)
+        if not tid:
+            return
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenThread(0x0020, False, int(tid))          # THREAD_SET_INFORMATION
+        if h:
+            k32.SetThreadPriority(h, 15)                     # THREAD_PRIORITY_TIME_CRITICAL
+            k32.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _boost_process() -> None:
+    """Windows: таймер 1 мс (иначе sleep шагает по 15,6 мс и 20-мс кадры плывут) и приоритет процесса выше обычного."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.winmm.timeBeginPeriod(1)
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL
+    except Exception:  # noqa: BLE001
+        pass
+
+
 TO_JA_PROMPT = """Ты переводишь реплики русского геймера на японский для озвучки голосом в Discord.
 {domain}
 Правила:
@@ -59,8 +90,13 @@ class _UserStream:
 
     def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str):
         self.user_id, self.name, self.lang = user_id, name, lang
-        self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=cfg.vad.min_speech_s,
-                             silence_s=cfg.vad.silence_s, soft_cut_s=cfg.vad.soft_cut_s,
+        # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…»
+        mine = bool(cfg.discord.my_user_id) and user_id == cfg.discord.my_user_id
+        silence_s = max(cfg.vad.silence_s, cfg.discord.my_silence_s) if mine else cfg.vad.silence_s
+        min_speech_s = max(cfg.vad.min_speech_s, 0.5) if mine else cfg.vad.min_speech_s
+        self.silence_s = silence_s
+        self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=min_speech_s,
+                             silence_s=silence_s, soft_cut_s=cfg.vad.soft_cut_s,
                              soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
                              sample_rate=TARGET_SR)
         self._buf = np.zeros(0, dtype=np.float32)
@@ -168,13 +204,12 @@ class VoiceTranslator:
         self._watchdog.start()
 
     def _watch(self) -> None:
-        gap = max(0.4, float(self.cfg.vad.silence_s))
         while not self._stop.is_set():
             time.sleep(0.15)
             now = time.time()
             with self._lock:
                 stale = [st for st in self.streams.values()
-                         if st.vad._speech_start is not None and now - st.last_audio > gap]
+                         if st.vad._speech_start is not None and now - st.last_audio > max(0.4, st.silence_s)]
                 segs = [(st, st.flush()) for st in stale]
             for st, seg in segs:
                 if seg is not None:
@@ -257,6 +292,7 @@ class VoiceTranslator:
                 if self.debug:
                     self._on_status(f"· говорю в канал: {len(pcm) / (48000 * 4):.1f}с")
                 vc.play(discord.PCMAudio(io.BytesIO(pcm)))
+                _boost_thread(getattr(vc, "_player", None))
             except Exception as e:  # noqa: BLE001
                 self._on_status(f"озвучка в канал: {e}")
 
@@ -512,6 +548,7 @@ def main() -> None:
         overlay = SubtitleOverlay(lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
                                   fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
                                   width_ratio=o.width_ratio)
+    _boost_process()
     vt = VoiceTranslator(cfg, overlay=overlay, debug=a.debug)
     vt.start()
     client = build_bot(cfg, vt)

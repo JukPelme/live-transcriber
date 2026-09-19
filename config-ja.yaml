@@ -114,6 +114,7 @@ discord:
   user_langs: {}
   # --- Шаг 2: твоя русская речь → японский → бот говорит в канале. Нужны my_user_id, VOICEVOX и OPENROUTER_API_KEY
   speak: true
+  my_silence_s: 0.8      # пауза, после которой твоя фраза считается законченной; больше = целые фразы
   to_ja_base_url: "https://openrouter.ai/api/v1"
   to_ja_model: "google/gemini-3.8-flash"
   to_ja_api_key_env: "OPENROUTER_API_KEY"
