@@ -17,5 +17,5 @@ if errorlevel 1 (
     echo Installing discord deps...
     "%PY%" -m pip install -e ".[discord]"
 )
-"%PY%" -m live_transcriber.discord_bot -c config-ja.yaml
+"%PY%" -m live_transcriber.discord_bot -c config-ja.yaml --debug
 pause

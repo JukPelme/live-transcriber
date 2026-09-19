@@ -80,8 +80,10 @@ class _UserStream:
 class VoiceTranslator:
     """Обработчик: очередь сегментов → whisper → перевод → оверлей/лог. Не зависит от Discord."""
 
-    def __init__(self, cfg: AppConfig, on_status=None, on_line=None, overlay: Optional[SubtitleOverlay] = None):
+    def __init__(self, cfg: AppConfig, on_status=None, on_line=None, overlay: Optional[SubtitleOverlay] = None,
+                 debug: bool = False):
         self.cfg = cfg
+        self.debug = debug
         self._on_status = on_status or (lambda m: print(m, flush=True))
         self._on_line = on_line
         self._overlay = overlay
@@ -119,6 +121,23 @@ class VoiceTranslator:
             self._overlay.start()
         self._thread = threading.Thread(target=self._worker, daemon=True, name="discord-worker")
         self._thread.start()
+        # Discord НЕ шлёт пакеты в паузах, а VAD закрывает сегмент только по «тихим» кадрам.
+        # Сторож закрывает сегмент, когда от участника нет звука дольше silence_s.
+        self._watchdog = threading.Thread(target=self._watch, daemon=True, name="discord-watchdog")
+        self._watchdog.start()
+
+    def _watch(self) -> None:
+        gap = max(0.4, float(self.cfg.vad.silence_s))
+        while not self._stop.is_set():
+            time.sleep(0.15)
+            now = time.time()
+            with self._lock:
+                stale = [st for st in self.streams.values()
+                         if st.vad._speech_start is not None and now - st.last_audio > gap]
+                segs = [(st, st.flush()) for st in stale]
+            for st, seg in segs:
+                if seg is not None:
+                    self._enqueue(st, seg)
 
     def stop(self) -> None:
         self._stop.set()
@@ -134,15 +153,22 @@ class VoiceTranslator:
         return d.user_langs.get(str(user_id), d.default_lang)
 
     def feed(self, user_id: int, name: str, pcm: bytes) -> None:
-        with self._lock:
-            st = self.streams.get(user_id)
-            if st is None:
-                st = _UserStream(self.cfg, user_id, name, self.user_lang(user_id))
-                self.streams[user_id] = st
-                self._on_status(f"Слушаю {name} ({st.lang})")
-            segs = st.feed(pcm)
-        for seg in segs:
-            self._enqueue(st, seg)
+        try:
+            with self._lock:
+                st = self.streams.get(user_id)
+                if st is None:
+                    st = _UserStream(self.cfg, user_id, name, self.user_lang(user_id))
+                    self.streams[user_id] = st
+                    self._on_status(f"Слушаю {name} ({st.lang})")
+                segs = st.feed(pcm)
+            for seg in segs:
+                self._enqueue(st, seg)
+        except Exception as e:  # noqa: BLE001
+            # voice_recv глотает исключения из sink — печатаем сами, иначе тишина без причины
+            if not getattr(self, "_feed_err_shown", False):
+                self._feed_err_shown = True
+                import traceback
+                self._on_status(f"ошибка приёма звука: {e}\n{traceback.format_exc(limit=2)}")
 
     def speaking_stopped(self, user_id: int) -> None:
         with self._lock:
@@ -152,6 +178,8 @@ class VoiceTranslator:
             self._enqueue(st, seg)
 
     def _enqueue(self, st: _UserStream, seg: SpeechSegment) -> None:
+        if self.debug:
+            self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с")
         try:
             self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg))
         except queue.Full:
@@ -177,6 +205,8 @@ class VoiceTranslator:
         res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
                                            start_time=seg.start_time, end_time=seg.end_time)
         if res is None:
+            if self.debug:
+                self._on_status(f"· whisper: пусто ({job.name}, {seg.end_time - seg.start_time:.1f}с)")
             return
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
@@ -278,6 +308,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Discord voice translator")
     p.add_argument("-c", "--config", default="config-ja.yaml")
     p.add_argument("--no-overlay", action="store_true")
+    p.add_argument("--debug", action="store_true", help="печатать сегменты и пустые ответы whisper")
     a = p.parse_args()
     cfg = load_config(a.config)
     token = os.environ.get(cfg.discord.token_env, "")
@@ -290,9 +321,11 @@ def main() -> None:
         overlay = SubtitleOverlay(lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
                                   fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
                                   width_ratio=o.width_ratio)
-    vt = VoiceTranslator(cfg, overlay=overlay)
+    vt = VoiceTranslator(cfg, overlay=overlay, debug=a.debug)
     vt.start()
     client = build_bot(cfg, vt)
+    import logging
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     try:
         client.run(token, log_handler=None)
     finally:
