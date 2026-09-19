@@ -226,10 +226,72 @@ class VoiceTranslator:
 
 
 # ------------------------------------------------------------------ discord
+def _patch_voice_recv_dave(on_status) -> None:
+    """DAVE (E2EE голоса Discord, обязателен с марта 2026): после транспортной расшифровки кадры остаются
+    MLS-шифротекстом, и opus падает с «corrupted stream», а поток приёма умирает. discord-ext-voice-recv 0.5.2
+    этого не умеет (PR #58 в апстриме не слит) — расшифровываем сами через DaveSession, который discord.py>=2.7
+    уже держит для отправки. Плюс: OpusError на одном кадре не должен убивать весь приём."""
+    from discord.ext.voice_recv import opus as vr_opus
+
+    dec = vr_opus.PacketDecoder
+    if hasattr(dec, "_dave_decrypt"):
+        return  # апстрим уже умеет
+    try:
+        import davey
+    except ImportError:
+        davey = None
+        on_status("нет пакета davey: если Discord шифрует канал (DAVE), звук не расшифруется. "
+                  "В venv: pip install -U \"discord.py[voice]\"")
+
+    def _dave_decrypt(self, packet) -> None:
+        if davey is None or not packet or not packet.decrypted_data:
+            return
+        st = getattr(self.sink.voice_client, "_connection", None)
+        session = getattr(st, "dave_session", None)
+        if session is None or not session.ready or getattr(st, "dave_protocol_version", 0) == 0:
+            return
+        if self._cached_id is None:
+            return  # ssrc ещё не сопоставлен с пользователем — без него не выбрать ключ
+        try:
+            packet.decrypted_data = session.decrypt(int(self._cached_id), davey.MediaType.audio,
+                                                    bytes(packet.decrypted_data))
+            if not getattr(dec, "_dave_ok_shown", False):
+                dec._dave_ok_shown = True
+                on_status("DAVE: расшифровка голоса работает")
+        except Exception:  # noqa: BLE001
+            pass  # незашифрованные кадры (тишина/keepalive) — оставляем как есть
+
+    def _process_packet(self, packet):
+        member = self._get_cached_member()
+        if member is None:
+            self._cached_id = self.sink.voice_client._get_id_from_ssrc(self.ssrc)
+            member = self._get_cached_member()
+        self._dave_decrypt(packet)
+        pcm = None
+        if not self.sink.wants_opus():
+            try:
+                packet, pcm = self._decode_packet(packet)
+            except Exception as e:  # noqa: BLE001  (discord.opus.OpusError и т.п.)
+                n = getattr(self, "_decode_errors", 0) + 1
+                self._decode_errors = n
+                if n in (1, 50, 500):
+                    on_status(f"opus не смог декодировать кадр ({n}-й): {e}")
+                pcm = b""
+        data = vr_opus.VoiceData(packet, member, pcm=pcm)
+        self._last_seq = packet.sequence
+        self._last_ts = packet.timestamp
+        return data
+
+    dec._dave_decrypt = _dave_decrypt
+    dec._process_packet = _process_packet
+
+
 def build_bot(cfg: AppConfig, vt: VoiceTranslator):
     import discord
     from discord import app_commands
     from discord.ext import voice_recv
+
+    _patch_voice_recv_dave(vt._on_status)
 
     intents = discord.Intents.default()
     intents.voice_states = True
