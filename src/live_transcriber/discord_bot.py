@@ -226,7 +226,11 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
 
     @client.event
     async def on_ready():
+        # Глобальный sync Discord раскатывает до часа; на конкретный сервер — мгновенно.
         try:
+            for g in client.guilds:
+                tree.copy_global_to(guild=g)
+                await tree.sync(guild=g)
             await tree.sync()
         except Exception as e:  # noqa: BLE001
             print(f"sync команд: {e}", flush=True)
