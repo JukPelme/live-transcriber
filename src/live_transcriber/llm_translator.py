@@ -70,6 +70,7 @@ class LLMTranslator:
         self._cut_by_thinking = False
         # Часть моделей (Gemini на OpenRouter) отвечает 400 на поля выключения reasoning — тогда шлём без них
         self._no_reasoning_fields = False
+        self._reasoning_minimal = False
 
         # LM Studio: родной /api/v1/chat умеет reasoning:"off", OpenAI-совместимый /v1 — нет.
         # Включаем для локального сервера, при 404/ошибке откатываемся на /v1/chat/completions.
@@ -148,9 +149,12 @@ class LLMTranslator:
             # Сервер проигнорировал флаги и модель думала вместо ответа. Даём большой бюджет:
             # ответ придёт после размышлений (медленнее, но работает). Запоминаем на будущее.
             self._budget = self.big_max_tokens
-            self.last_error = ("модель тратит токены на рассуждения (thinking), сервер флаги игнорирует. "
-                               "Пробую с большим бюджетом (медленно). Выключи «Enable Thinking» в LM Studio: "
-                               "правая панель модели → Inference")
+            if "openrouter.ai" in self.base_url:
+                self.last_error = ""   # Gemini: reasoning обязателен — просто работаем с большим бюджетом
+            else:
+                self.last_error = ("модель тратит токены на рассуждения (thinking), сервер флаги игнорирует. "
+                                   "Пробую с большим бюджетом (медленно). Выключи «Enable Thinking» в LM Studio: "
+                                   "правая панель модели → Inference")
             out = self._request(messages, self._budget)
             if out is None:
                 return ""
@@ -241,6 +245,9 @@ class LLMTranslator:
             body["chat_template_kwargs"] = {"enable_thinking": False}
             body["reasoning"] = {"enabled": False}
             body["reasoning_effort"] = "none"
+        elif self._reasoning_minimal:
+            # Gemini 3.x на OpenRouter: выключить нельзя («mandatory»), но можно попросить минимум
+            body["reasoning"] = {"effort": "minimal"}
         self._cut_by_thinking = False
         try:
             req = urllib.request.Request(f"{self.base_url}/chat/completions",
@@ -250,9 +257,11 @@ class LLMTranslator:
             choice = data["choices"][0]
             msg = choice["message"]
             out = msg.get("content") or ""
-            # Размышления могли прийти отдельным полем (LM Studio/OpenRouter) или внутри content
-            if not out and choice.get("finish_reason") == "length":
+            # Размышления съели бюджет (Gemini: reasoning обязателен, ~100 токенов) — ответ пустой или обрезан
+            # на полуслове. Сигналим наверх: повтор с большим бюджетом.
+            if choice.get("finish_reason") == "length":
                 self._cut_by_thinking = True
+                return ""
             return out
         except urllib.error.HTTPError as e:
             try:
@@ -262,6 +271,10 @@ class LLMTranslator:
             if e.code == 400 and not self._no_reasoning_fields:
                 # Модель не принимает поля reasoning — повторяем без них и запоминаем
                 self._no_reasoning_fields = True
+                self._reasoning_minimal = True
+                return self._request_openai(messages, max_tokens)
+            if e.code == 400 and self._reasoning_minimal:
+                self._reasoning_minimal = False
                 return self._request_openai(messages, max_tokens)
             self.last_error = f"HTTP {e.code}: {detail}"
             return None
