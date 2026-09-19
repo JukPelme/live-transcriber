@@ -51,7 +51,7 @@ class LLMTranslator:
                  src_lang: str = "ja", tgt_lang: str = "ru",
                  glossary: Optional[dict[str, str]] = None, domain: str = "", names: str = "",
                  context_lines: int = 6, temperature: float = 0.2,
-                 max_tokens: int = 120, timeout_s: float = 20.0):
+                 max_tokens: int = 120, timeout_s: float = 20.0, system_prompt: str = ""):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key or (os.environ.get(api_key_env, "") if api_key_env else "")
@@ -78,7 +78,8 @@ class LLMTranslator:
 
         self._history: deque[tuple[str, str]] = deque(maxlen=self.context_lines)
         self._lock = threading.Lock()
-        self._system = self._build_system()
+        # Свой системный промпт (ru→ja для озвучки в Discord) вместо стримового шаблона
+        self._system = system_prompt.strip() or self._build_system()
         self.last_error: str = ""
         self.avg_latency_s: float = 0.0
         self._n = 0
@@ -268,15 +269,21 @@ class LLMTranslator:
             self.last_error = str(e)
             return None
 
-    @staticmethod
-    def _clean(s: str) -> str:
+    # True = склеивать строки ответа (Gemini переносит длинную фразу; для озвучки нужна вся).
+    # False = первая непустая строка (маленькие локальные модели со второй строки пишут пояснения)
+    join_lines: bool = False
+
+    def _clean(self, s: str) -> str:
         s = THINK_RE.sub("", s).strip()
-        # Берём первую непустую строку: модели иногда дописывают пояснение со второй
-        for line in s.splitlines():
-            line = line.strip().strip('"«»“”').strip()
-            if line:
-                return line
-        return ""
+        lines = [ln.strip().strip('"«»“”').strip() for ln in s.splitlines()]
+        lines = [ln for ln in lines if ln]
+        if not lines:
+            return ""
+        if self.join_lines:
+            # Пояснения в скобках отдельной строкой — выкидываем
+            keep = [ln for ln in lines if not (ln.startswith("(") or ln.startswith("（") or ln.lower().startswith("note"))]
+            return " ".join(keep or lines[:1])
+        return lines[0]
 
     def reset_context(self) -> None:
         with self._lock:

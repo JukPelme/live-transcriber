@@ -138,6 +138,18 @@ class DiscordConfig:
     # Язык участников по умолчанию и поимённо: {"123456789": "ja"}
     default_lang: str = "ja"
     user_langs: dict = field(default_factory=dict)
+    # --- шаг 2: твоя речь (my_lang) → японский → бот озвучивает в канале
+    speak: bool = False
+    # Перевод ru→ja: Gemini через OpenRouter (локальный Qwen ломает игровые термины). Ключ — OPENROUTER_API_KEY
+    to_ja_base_url: str = "https://openrouter.ai/api/v1"
+    to_ja_model: str = "google/gemini-3.8-flash"
+    to_ja_api_key_env: str = "OPENROUTER_API_KEY"
+    to_ja_domain: str = "Голосовой чат в игре Deadlock, собеседница — японская стримерша."
+    # VOICEVOX: локальный движок озвучки, http://127.0.0.1:50021. Голос — по имени (подстрока) или id стиля
+    tts_url: str = "http://127.0.0.1:50021"
+    tts_speaker: int = 13
+    tts_speaker_name: str = "青山龍星"
+    tts_speed: float = 1.1
 
 
 @dataclass

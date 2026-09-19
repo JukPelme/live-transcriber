@@ -112,3 +112,13 @@ discord:
   translate_me: false
   default_lang: "ja"
   user_langs: {}
+  # --- Шаг 2: твоя русская речь → японский → бот говорит в канале. Нужны my_user_id, VOICEVOX и OPENROUTER_API_KEY
+  speak: true
+  to_ja_base_url: "https://openrouter.ai/api/v1"
+  to_ja_model: "google/gemini-3.8-flash"
+  to_ja_api_key_env: "OPENROUTER_API_KEY"
+  to_ja_domain: "Голосовой чат в игре Deadlock, собеседница — японская стримерша Вараби (わらび)."
+  tts_url: "http://127.0.0.1:50021"
+  tts_speaker_name: "青山龍星"   # мужской спокойный; другие: 玄野武宏, 白上虎太郎, 剣崎雌雄. Пусто = tts_speaker
+  tts_speaker: 13
+  tts_speed: 1.1

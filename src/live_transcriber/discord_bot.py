@@ -34,6 +34,17 @@ DISCORD_SR = 48000     # decoded Opus из Discord: 48 кГц, стерео, int
 TARGET_SR = 16000
 FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Silero VAD
 
+TO_JA_PROMPT = """Ты переводишь реплики русского геймера на японский для озвучки голосом в Discord.
+{domain}
+Правила:
+- Разговорный японский, как говорят японские геймеры в войсе: коротко, естественно, без вежливых канцеляризмов.
+  Игровые термины — как принято у японских игроков (ульта = ult/アルト, вард = ワード, GG = GG、あざす).
+- Отвечай ТОЛЬКО японским текстом одной строкой: без ромадзи, кавычек, пояснений, без русского.
+  Текст пойдёт в синтезатор речи — латиницу и цифры по возможности пиши катаканой/словами.
+- Обрывок фразы переводи как обрывок, не додумывай. Междометие или мусор — «…».
+- Речь распознана автоматически и может содержать ошибки: восстанавливай смысл по контексту.
+/no_think"""
+
 
 @dataclass
 class UserJob:
@@ -96,6 +107,13 @@ class VoiceTranslator:
         self._output: Optional[SessionOutput] = None
         self._thread: Optional[threading.Thread] = None
         self.t0 = time.time()
+        # Шаг 2: моя речь → японский → озвучка в канал
+        self._to_ja = None
+        self._tts = None
+        self._speak_q: queue.Queue = queue.Queue(maxsize=20)
+        self._speaker_thread: Optional[threading.Thread] = None
+        # build_bot подставляет функцию, возвращающую текущий VoiceClient (или None)
+        self.get_vc = lambda: None
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -115,6 +133,29 @@ class VoiceTranslator:
             self._translator.load()
             self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
                             + (f" — {self._translator.last_error}" if self._translator.last_error else ""))
+        d = cfg.discord
+        if d.speak:
+            if not d.my_user_id:
+                self._on_status("speak: true, но my_user_id = 0 — впиши свой Discord ID в config, иначе бот не знает, чью речь озвучивать")
+            from .llm_translator import LLMTranslator
+            from .tts_voicevox import VoicevoxTTS
+            self._to_ja = LLMTranslator(base_url=d.to_ja_base_url, model=d.to_ja_model,
+                                        api_key_env=d.to_ja_api_key_env, src_lang=d.my_lang, tgt_lang="ja",
+                                        context_lines=4, temperature=0.3, timeout_s=15.0,
+                                        system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain))
+            self._to_ja.join_lines = True
+            if not self._to_ja.api_key:
+                self._on_status(f"нет ключа {d.to_ja_api_key_env} в переменных окружения — перевод ru→ja работать не будет")
+            self._to_ja.load()
+            self._on_status(f"Перевод ru→ja: {d.to_ja_model}" + (f" — {self._to_ja.last_error}" if self._to_ja.last_error else ""))
+            self._tts = VoicevoxTTS(base_url=d.tts_url, speaker=d.tts_speaker, speaker_name=d.tts_speaker_name,
+                                    speed=d.tts_speed)
+            if self._tts.load():
+                self._on_status(f"Озвучка: VOICEVOX, голос {self._tts.resolved_name}")
+            else:
+                self._on_status(self._tts.last_error + " Без него японский будет только текстом.")
+            self._speaker_thread = threading.Thread(target=self._speaker, daemon=True, name="discord-speaker")
+            self._speaker_thread.start()
         self._output = SessionOutput(output_dir=cfg.output.dir, filename_template="discord_%Y%m%d_%H%M%S.json",
                                      console=False, rich_console=False)
         if self._overlay is not None:
@@ -142,6 +183,8 @@ class VoiceTranslator:
     def stop(self) -> None:
         self._stop.set()
         self._q.put(None)
+        if self._speaker_thread is not None:
+            self._speak_q.put(None)
         if self._output:
             self._output.finalize()
 
@@ -196,10 +239,73 @@ class VoiceTranslator:
             except Exception as e:  # noqa: BLE001
                 self._on_status(f"ошибка обработки: {e}")
 
+    # ------------------------------------------------------------ speak (шаг 2)
+    def _speaker(self) -> None:
+        """Играет озвучку в канал по очереди: следующая фраза ждёт, пока договорит предыдущая."""
+        import discord
+        import io
+        while not self._stop.is_set():
+            pcm = self._speak_q.get()
+            if pcm is None:
+                break
+            vc = self.get_vc()
+            if vc is None or not vc.is_connected():
+                continue
+            try:
+                while vc.is_playing():
+                    time.sleep(0.05)
+                vc.play(discord.PCMAudio(io.BytesIO(pcm)))
+            except Exception as e:  # noqa: BLE001
+                self._on_status(f"озвучка в канал: {e}")
+
+    def _process_mine(self, job: UserJob) -> None:
+        seg = job.segment
+        tr = self._transcriber
+        tr.language = job.lang
+        # Японская подсказка имён русской речи только мешает — на время своей реплики убираем
+        saved_prompt = getattr(tr, "initial_prompt", None)
+        if saved_prompt is not None:
+            tr.initial_prompt = None
+        try:
+            res = tr.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
+                                start_time=seg.start_time, end_time=seg.end_time)
+        finally:
+            if saved_prompt is not None:
+                tr.initial_prompt = saved_prompt
+        if res is None or not res.text.strip():
+            if self.debug:
+                self._on_status(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
+            return
+        ja = self._to_ja.translate(res.text) if self._to_ja else ""
+        if not ja:
+            self._on_status(f"[я] {res.text}\n        ru→ja не удался: {self._to_ja.last_error if self._to_ja else 'переводчик выключен'}")
+            return
+        print(f"[я] {res.text}\n        → {ja}", flush=True)
+        if self._output:
+            self._output.add_segment(SpeakerSegment(text=res.text, speaker=job.name, start_time=res.start_time,
+                                                    end_time=res.end_time, language=res.language,
+                                                    confidence=res.confidence, translation=ja, source="Discord"))
+        if self._overlay is not None and self._overlay.alive:
+            self._overlay.push(f"я → {ja}", res.text)
+        if self._tts is None:
+            return
+        pcm = self._tts.synth(ja)
+        if not pcm:
+            self._on_status(f"озвучка не удалась: {self._tts.last_error}")
+            return
+        try:
+            self._speak_q.put_nowait(pcm)
+        except queue.Full:
+            self._on_status("очередь озвучки переполнена, фраза пропущена")
+
     def _process(self, job: UserJob) -> None:
         d = self.cfg.discord
-        if job.user_id == d.my_user_id and not d.translate_me:
-            return  # своя речь — шаг 2 (ru→ja озвучка), пока пропускаем
+        if job.user_id == d.my_user_id and d.my_user_id:
+            if d.speak:
+                self._process_mine(job)
+                return
+            if not d.translate_me:
+                return
         seg = job.segment
         self._transcriber.language = job.lang
         res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
@@ -298,6 +404,7 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
     client = discord.Client(intents=intents)
     tree = app_commands.CommandTree(client)
     state = {"vc": None}
+    vt.get_vc = lambda: state["vc"]
 
     class Sink(voice_recv.AudioSink):
         def wants_opus(self) -> bool:
