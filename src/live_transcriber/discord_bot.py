@@ -254,9 +254,24 @@ class VoiceTranslator:
             try:
                 while vc.is_playing():
                     time.sleep(0.05)
+                if self.debug:
+                    self._on_status(f"· говорю в канал: {len(pcm) / (48000 * 4):.1f}с")
                 vc.play(discord.PCMAudio(io.BytesIO(pcm)))
             except Exception as e:  # noqa: BLE001
                 self._on_status(f"озвучка в канал: {e}")
+
+    def say(self, ja_text: str) -> None:
+        """Озвучить японский текст в канал (проверка связи при входе)."""
+        if self._tts is None:
+            return
+        pcm = self._tts.synth(ja_text)
+        if pcm:
+            try:
+                self._speak_q.put_nowait(pcm)
+            except queue.Full:
+                pass
+        else:
+            self._on_status(f"озвучка не удалась: {self._tts.last_error}")
 
     def _process_mine(self, job: UserJob) -> None:
         seg = job.segment
@@ -452,6 +467,10 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
         vc.listen(Sink())
         state["vc"] = vc
         vt._on_status(f"Подключён к «{channel.name}», слушаю")
+        if cfg.discord.speak:
+            # Проверка связи: если этого не слышно в канале — проблема в воспроизведении, а не в переводе
+            await asyncio.sleep(1.5)
+            await asyncio.get_running_loop().run_in_executor(None, vt.say, "翻訳ボット、接続しました。テスト、テスト。")
 
     @tree.command(name="join", description="Переводчик заходит в твой голосовой канал")
     async def join(interaction: discord.Interaction):
