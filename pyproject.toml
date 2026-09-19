@@ -26,9 +26,11 @@ dependencies = [
 
 [project.optional-dependencies]
 qwen = ["qwen-asr"]
+discord = ["discord.py[voice]>=2.4", "discord-ext-voice-recv"]
 
 [project.scripts]
 live-transcriber = "live_transcriber.cli:main"
+live-transcriber-discord = "live_transcriber.discord_bot:main"
 
 [project.gui-scripts]
 live-transcriber-app = "live_transcriber.app:main"

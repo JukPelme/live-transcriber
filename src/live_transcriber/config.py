@@ -126,6 +126,21 @@ class TwitchConfig:
 
 
 @dataclass
+class DiscordConfig:
+    """Голосовой бот Discord: отдельный поток на участника, перевод с подписью, кто говорит."""
+    token_env: str = "DISCORD_VOICE_BOT_TOKEN"
+    # Автовход в канал при старте (id голосового канала). 0 = ждать /join
+    channel_id: int = 0
+    # Твой user_id: твоя речь не переводится на русский (шаг 2: ru→ja озвучка)
+    my_user_id: int = 0
+    my_lang: str = "ru"
+    translate_me: bool = False
+    # Язык участников по умолчанию и поимённо: {"123456789": "ja"}
+    default_lang: str = "ja"
+    user_langs: dict = field(default_factory=dict)
+
+
+@dataclass
 class OverlayConfig:
     enabled: bool = False
     lines: int = 3
@@ -153,6 +168,7 @@ class AppConfig:
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
     twitch: TwitchConfig = field(default_factory=TwitchConfig)
+    discord: DiscordConfig = field(default_factory=DiscordConfig)
 
 
 def _merge(dc_class, data: dict):
@@ -182,6 +198,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         overlay=_merge(OverlayConfig, raw.get("overlay")),
         speaker=_merge(SpeakerConfig, raw.get("speaker")),
         twitch=_merge(TwitchConfig, raw.get("twitch")),
+        discord=_merge(DiscordConfig, raw.get("discord")),
     )
 
 

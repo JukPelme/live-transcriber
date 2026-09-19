@@ -1,0 +1,299 @@
+"""Discord-бот: живой перевод голосового канала. Отдельный поток на участника → VAD → ASR → LLM → оверлей.
+
+Зачем отдельно от loopback: Discord отдаёт голос КАЖДОГО участника отдельно (user_id известен),
+значит нет наложенных голосов и не нужна диаризация. Кто говорит — подписано.
+
+Зависимости: pip install "discord.py[voice]" discord-ext-voice-recv
+Запуск:      python -m live_transcriber.discord_bot -c config-ja.yaml
+Команды в Discord (slash): /join — зайти в твой голосовой канал, /leave — выйти.
+Токен: переменная окружения из discord.token_env (по умолчанию DISCORD_VOICE_BOT_TOKEN).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import queue
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+from .config import AppConfig, load_config
+from .diarizer import SpeakerSegment
+from .output import SessionOutput
+from .overlay import SubtitleOverlay
+from .transcriber import make_transcriber
+from .vad import SileroVAD, SpeechSegment
+
+DISCORD_SR = 48000     # decoded Opus из Discord: 48 кГц, стерео, int16
+TARGET_SR = 16000
+FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Silero VAD
+
+
+@dataclass
+class UserJob:
+    user_id: int
+    name: str
+    lang: str
+    segment: SpeechSegment
+
+
+class _UserStream:
+    """Буфер + свой VAD на одного участника."""
+
+    def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str):
+        self.user_id, self.name, self.lang = user_id, name, lang
+        self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=cfg.vad.min_speech_s,
+                             silence_s=cfg.vad.silence_s, soft_cut_s=cfg.vad.soft_cut_s,
+                             soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
+                             sample_rate=TARGET_SR)
+        self._buf = np.zeros(0, dtype=np.float32)
+        self.last_audio = time.time()
+
+    def feed(self, pcm_bytes: bytes) -> list[SpeechSegment]:
+        pcm = np.frombuffer(pcm_bytes, dtype=np.int16)
+        if pcm.size % 2 == 0:
+            pcm = pcm.reshape(-1, 2).mean(axis=1)          # стерео → моно
+        x = pcm.astype(np.float32) / 32768.0
+        n = (x.size // 3) * 3
+        x = x[:n].reshape(-1, 3).mean(axis=1)               # 48 кГц → 16 кГц (речи хватает)
+        self._buf = np.concatenate([self._buf, x])
+        self.last_audio = time.time()
+        out = []
+        while self._buf.size >= FRAME:
+            frame, self._buf = self._buf[:FRAME], self._buf[FRAME:]
+            seg = self.vad.process_frame(frame)
+            if seg is not None:
+                out.append(seg)
+        return out
+
+    def flush(self) -> Optional[SpeechSegment]:
+        self._buf = np.zeros(0, dtype=np.float32)
+        return self.vad.flush()
+
+
+class VoiceTranslator:
+    """Обработчик: очередь сегментов → whisper → перевод → оверлей/лог. Не зависит от Discord."""
+
+    def __init__(self, cfg: AppConfig, on_status=None, on_line=None, overlay: Optional[SubtitleOverlay] = None):
+        self.cfg = cfg
+        self._on_status = on_status or (lambda m: print(m, flush=True))
+        self._on_line = on_line
+        self._overlay = overlay
+        self._q: queue.Queue = queue.Queue(maxsize=200)
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self.streams: dict[int, _UserStream] = {}
+        self._transcriber = None
+        self._translator = None
+        self._output: Optional[SessionOutput] = None
+        self._thread: Optional[threading.Thread] = None
+        self.t0 = time.time()
+
+    # ------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        cfg = self.cfg
+        self._on_status(f"Загрузка ASR: {cfg.transcription.model}...")
+        self._transcriber = make_transcriber(cfg.transcription)
+        self._transcriber.load()
+        if cfg.translation.enabled:
+            from .llm_translator import LLMTranslator
+            t = cfg.translation
+            self._translator = LLMTranslator(base_url=t.llm_base_url, model=t.llm_model,
+                                             api_key_env=t.llm_api_key_env, src_lang=t.src_lang,
+                                             tgt_lang=t.tgt_lang, glossary=t.glossary, domain=t.domain,
+                                             names=cfg.transcription.initial_prompt,
+                                             context_lines=t.llm_context_lines,
+                                             temperature=t.llm_temperature, timeout_s=t.llm_timeout_s)
+            self._translator.load()
+            self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
+                            + (f" — {self._translator.last_error}" if self._translator.last_error else ""))
+        self._output = SessionOutput(output_dir=cfg.output.dir, filename_template="discord_%Y%m%d_%H%M%S.json",
+                                     console=False, rich_console=False)
+        if self._overlay is not None:
+            self._overlay.start()
+        self._thread = threading.Thread(target=self._worker, daemon=True, name="discord-worker")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._q.put(None)
+        if self._output:
+            self._output.finalize()
+
+    # ------------------------------------------------------------ audio in
+    def user_lang(self, user_id: int) -> str:
+        d = self.cfg.discord
+        if user_id == d.my_user_id:
+            return d.my_lang
+        return d.user_langs.get(str(user_id), d.default_lang)
+
+    def feed(self, user_id: int, name: str, pcm: bytes) -> None:
+        with self._lock:
+            st = self.streams.get(user_id)
+            if st is None:
+                st = _UserStream(self.cfg, user_id, name, self.user_lang(user_id))
+                self.streams[user_id] = st
+                self._on_status(f"Слушаю {name} ({st.lang})")
+            segs = st.feed(pcm)
+        for seg in segs:
+            self._enqueue(st, seg)
+
+    def speaking_stopped(self, user_id: int) -> None:
+        with self._lock:
+            st = self.streams.get(user_id)
+            seg = st.flush() if st else None
+        if st and seg is not None:
+            self._enqueue(st, seg)
+
+    def _enqueue(self, st: _UserStream, seg: SpeechSegment) -> None:
+        try:
+            self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg))
+        except queue.Full:
+            self._on_status("очередь переполнена, сегмент пропущен")
+
+    # ------------------------------------------------------------- worker
+    def _worker(self) -> None:
+        while not self._stop.is_set():
+            job = self._q.get()
+            if job is None:
+                break
+            try:
+                self._process(job)
+            except Exception as e:  # noqa: BLE001
+                self._on_status(f"ошибка обработки: {e}")
+
+    def _process(self, job: UserJob) -> None:
+        d = self.cfg.discord
+        if job.user_id == d.my_user_id and not d.translate_me:
+            return  # своя речь — шаг 2 (ru→ja озвучка), пока пропускаем
+        seg = job.segment
+        self._transcriber.language = job.lang
+        res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
+                                           start_time=seg.start_time, end_time=seg.end_time)
+        if res is None:
+            return
+        tr = ""
+        if self._translator is not None and job.lang == self.cfg.translation.src_lang:
+            tr = self._translator.translate(res.text)
+        entry = SpeakerSegment(text=res.text, speaker=job.name, start_time=res.start_time,
+                               end_time=res.end_time, language=res.language, confidence=res.confidence,
+                               translation=tr, source="Discord")
+        if self._output:
+            self._output.add_segment(entry)
+        line = f"[{job.name}] {tr or res.text}"
+        if self._on_line:
+            self._on_line(entry)
+        else:
+            print(line + (f"\n        {res.text}" if tr else ""), flush=True)
+        if self._overlay is not None and self._overlay.alive:
+            self._overlay.push(f"{job.name}: {tr or res.text}", res.text if tr else "")
+
+
+# ------------------------------------------------------------------ discord
+def build_bot(cfg: AppConfig, vt: VoiceTranslator):
+    import discord
+    from discord import app_commands
+    from discord.ext import voice_recv
+
+    intents = discord.Intents.default()
+    intents.voice_states = True
+    client = discord.Client(intents=intents)
+    tree = app_commands.CommandTree(client)
+    state = {"vc": None}
+
+    class Sink(voice_recv.AudioSink):
+        def wants_opus(self) -> bool:
+            return False
+
+        def write(self, user, data) -> None:
+            if user is None or not getattr(data, "pcm", None):
+                return
+            name = getattr(user, "display_name", None) or getattr(user, "name", str(user.id))
+            vt.feed(user.id, name, data.pcm)
+
+        @voice_recv.AudioSink.listener()
+        def on_voice_member_speaking_stop(self, member) -> None:
+            vt.speaking_stopped(member.id)
+
+        def cleanup(self) -> None:
+            pass
+
+    @client.event
+    async def on_ready():
+        try:
+            await tree.sync()
+        except Exception as e:  # noqa: BLE001
+            print(f"sync команд: {e}", flush=True)
+        print(f"Бот в сети как {client.user}. В Discord: /join в голосовом канале", flush=True)
+        if cfg.discord.channel_id:
+            ch = client.get_channel(cfg.discord.channel_id)
+            if ch is not None:
+                await _join(ch)
+
+    async def _join(channel) -> None:
+        if state["vc"] is not None:
+            try:
+                await state["vc"].disconnect(force=True)
+            except Exception:  # noqa: BLE001
+                pass
+        vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
+        vc.listen(Sink())
+        state["vc"] = vc
+        vt._on_status(f"Подключён к «{channel.name}», слушаю")
+
+    @tree.command(name="join", description="Переводчик заходит в твой голосовой канал")
+    async def join(interaction: discord.Interaction):
+        ch = getattr(getattr(interaction.user, "voice", None), "channel", None)
+        if ch is None:
+            await interaction.response.send_message("Сначала зайди в голосовой канал", ephemeral=True)
+            return
+        await interaction.response.send_message(f"Захожу в «{ch.name}»", ephemeral=True)
+        await _join(ch)
+
+    @tree.command(name="leave", description="Переводчик выходит из канала")
+    async def leave(interaction: discord.Interaction):
+        vc = state["vc"]
+        if vc is None:
+            await interaction.response.send_message("Я не в канале", ephemeral=True)
+            return
+        vc.stop_listening()
+        await vc.disconnect(force=True)
+        state["vc"] = None
+        await interaction.response.send_message("Вышел", ephemeral=True)
+
+    return client
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Discord voice translator")
+    p.add_argument("-c", "--config", default="config-ja.yaml")
+    p.add_argument("--no-overlay", action="store_true")
+    a = p.parse_args()
+    cfg = load_config(a.config)
+    token = os.environ.get(cfg.discord.token_env, "")
+    if not token:
+        print(f"Нет токена: задай переменную окружения {cfg.discord.token_env}", file=sys.stderr)
+        sys.exit(2)
+    overlay = None
+    if cfg.overlay.enabled and not a.no_overlay:
+        o = cfg.overlay
+        overlay = SubtitleOverlay(lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
+                                  fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
+                                  width_ratio=o.width_ratio)
+    vt = VoiceTranslator(cfg, overlay=overlay)
+    vt.start()
+    client = build_bot(cfg, vt)
+    try:
+        client.run(token, log_handler=None)
+    finally:
+        vt.stop()
+
+
+if __name__ == "__main__":
+    main()

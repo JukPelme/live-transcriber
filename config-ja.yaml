@@ -102,3 +102,13 @@ twitch:
   channel: "wawawawarabi"
   delay_s: 4.0
   show_chat: false
+
+discord:
+  # Голосовой бот (python -m live_transcriber.discord_bot -c config-ja.yaml). Токен в переменной окружения
+  token_env: "DISCORD_VOICE_BOT_TOKEN"
+  channel_id: 0          # id голосового канала для автовхода, 0 = /join
+  my_user_id: 0          # твой Discord user_id (ПКМ по себе → Копировать ID, нужен режим разработчика)
+  my_lang: "ru"
+  translate_me: false
+  default_lang: "ja"
+  user_langs: {}
