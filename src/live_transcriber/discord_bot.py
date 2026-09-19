@@ -305,6 +305,9 @@ class VoiceTranslator:
                 self._process_mine(job)
                 return
             if not d.translate_me:
+                if not getattr(self, "_skip_shown", False):
+                    self._skip_shown = True
+                    self._on_status("своя речь пропущена: в config discord.speak = false (и translate_me = false)")
                 return
         seg = job.segment
         self._transcriber.language = job.lang
