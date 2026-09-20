@@ -148,6 +148,12 @@ class DiscordConfig:
     to_ja_api_key_env: str = "OPENROUTER_API_KEY"
     to_ja_domain: str = "Голосовой чат в игре Deadlock, собеседница — японская стримерша."
     # VOICEVOX: локальный движок озвучки, http://127.0.0.1:50021. Голос — по имени (подстрока) или id стиля
+    # "voicevox" — готовые голоса (нужен запущенный VOICEVOX) | "qwen" — клон своего голоса (Qwen3-TTS 0.6B, GPU, pip install qwen-tts)
+    tts_backend: str = "voicevox"
+    # Клон: запись голоса 20-30 с (wav/m4a) и её текст (файл .txt рядом с тем же именем или tts_ref_text)
+    tts_ref_audio: str = "profiles/dmitriy_ref.wav"
+    tts_ref_text: str = ""
+    tts_model: str = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
     tts_url: str = "http://127.0.0.1:50021"
     tts_speaker: int = 13
     tts_speaker_name: str = "青山龍星"

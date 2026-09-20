@@ -187,12 +187,23 @@ class VoiceTranslator:
                 self._on_status(f"нет ключа {d.to_ja_api_key_env} в переменных окружения — перевод ru→ja работать не будет")
             self._to_ja.load()
             self._on_status(f"Перевод ru→ja: {d.to_ja_model}" + (f" — {self._to_ja.last_error}" if self._to_ja.last_error else ""))
-            self._tts = VoicevoxTTS(base_url=d.tts_url, speaker=d.tts_speaker, speaker_name=d.tts_speaker_name,
-                                    speed=d.tts_speed)
+            if d.tts_backend == "qwen":
+                from .tts_qwen import QwenCloneTTS
+                self._on_status("Загрузка клона голоса (Qwen3-TTS)... первый раз качает модель ~1.5 ГБ")
+                self._tts = QwenCloneTTS(ref_audio=d.tts_ref_audio, ref_text=d.tts_ref_text, model=d.tts_model)
+            else:
+                self._tts = VoicevoxTTS(base_url=d.tts_url, speaker=d.tts_speaker, speaker_name=d.tts_speaker_name,
+                                        speed=d.tts_speed)
             if self._tts.load():
-                self._on_status(f"Озвучка: VOICEVOX, голос {self._tts.resolved_name}")
+                self._on_status(f"Озвучка: {d.tts_backend}, голос {self._tts.resolved_name}")
             else:
                 self._on_status(self._tts.last_error + " Без него японский будет только текстом.")
+                if d.tts_backend == "qwen":
+                    vv = VoicevoxTTS(base_url=d.tts_url, speaker=d.tts_speaker, speaker_name=d.tts_speaker_name,
+                                     speed=d.tts_speed)
+                    if vv.load():
+                        self._tts = vv
+                        self._on_status(f"Запасной голос: VOICEVOX {vv.resolved_name}")
             self._speaker_thread = threading.Thread(target=self._speaker, daemon=True, name="discord-speaker")
             self._speaker_thread.start()
         self._output = SessionOutput(output_dir=cfg.output.dir, filename_template="discord_%Y%m%d_%H%M%S.json",

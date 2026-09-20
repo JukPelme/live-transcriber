@@ -1,0 +1,90 @@
+"""Клон голоса: Qwen3-TTS 0.6B Base (Apache-2.0), локально на GPU.
+
+Один раз читает запись голоса (20-30 с) + её текст, строит «отпечаток» (prompt), дальше любой японский текст
+произносит этим голосом. Интерфейс тот же, что у VoicevoxTTS: load() -> bool, synth(text) -> PCM 48 кГц стерео int16.
+Модель ~1.5 ГБ, качается с Hugging Face при первом запуске в ~/.cache/huggingface. VRAM ~2-3 ГБ в bf16.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+import numpy as np
+
+OUT_SR = 48000
+LANG = {"ja": "Japanese", "ru": "Russian", "en": "English", "ko": "Korean", "zh": "Chinese"}
+
+
+def float_to_discord_pcm(x: np.ndarray, sr: int, out_sr: int = OUT_SR) -> bytes:
+    x = np.asarray(x, dtype=np.float32).reshape(-1)
+    if sr != out_sr and x.size:
+        t_out = np.arange(0, x.size, sr / out_sr)
+        x = np.interp(t_out, np.arange(x.size), x)
+    peak = float(np.abs(x).max()) if x.size else 0.0
+    if peak > 0.95:
+        x = x * (0.95 / peak)
+    y = np.clip(x * 32767.0, -32768, 32767).astype(np.int16)
+    return np.repeat(y, 2).tobytes()
+
+
+class QwenCloneTTS:
+    def __init__(self, ref_audio: str, ref_text: str = "", model: str = "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+                 device: str = "auto", lang: str = "ja"):
+        self.ref_audio = ref_audio
+        self.ref_text = ref_text.strip()
+        self.model_name = model
+        self.device = device
+        self.lang = LANG.get(lang, lang)
+        self.last_error = ""
+        self.resolved_name = ""
+        self._model = None
+        self._prompt = None
+        self._lock = threading.Lock()
+
+    def load(self) -> bool:
+        p = Path(self.ref_audio)
+        if not p.exists():
+            self.last_error = f"нет файла записи голоса: {p}"
+            return False
+        if not self.ref_text:
+            txt = p.with_suffix(".txt")
+            if txt.exists():
+                self.ref_text = txt.read_text(encoding="utf-8").strip()
+        try:
+            import torch
+            from qwen_tts import Qwen3TTSModel
+        except ImportError as e:
+            self.last_error = f"нет пакета qwen-tts ({e}). В venv: pip install qwen-tts soundfile"
+            return False
+        try:
+            dev = self.device
+            if dev == "auto":
+                dev = "cuda:0" if torch.cuda.is_available() else "cpu"
+            dtype = torch.bfloat16 if dev.startswith("cuda") else torch.float32
+            self._model = Qwen3TTSModel.from_pretrained(self.model_name, device_map=dev, dtype=dtype)
+            # ref_text есть → ICL-режим (точнее тембр и манера); нет → только вектор голоса
+            self._prompt = self._model.create_voice_clone_prompt(
+                ref_audio=str(p), ref_text=self.ref_text or None, x_vector_only_mode=not self.ref_text)
+            self.resolved_name = f"клон {p.stem} ({'ICL' if self.ref_text else 'x-vector'}, {dev})"
+            self.last_error = ""
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"Qwen3-TTS: {e}"
+            return False
+
+    def synth(self, text: str) -> bytes:
+        text = text.strip()
+        if not text or self._model is None:
+            return b""
+        try:
+            with self._lock:
+                wavs, sr = self._model.generate_voice_clone(
+                    text=text, language=self.lang, voice_clone_prompt=self._prompt,
+                    do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1)
+            self.last_error = ""
+            return float_to_discord_pcm(wavs[0], int(sr))
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"Qwen3-TTS: {e}"
+            return b""

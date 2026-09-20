@@ -119,6 +119,9 @@ discord:
   to_ja_model: "google/gemini-3.8-flash"
   to_ja_api_key_env: "OPENROUTER_API_KEY"
   to_ja_domain: "Голосовой чат в игре Deadlock, собеседница — японская стримерша Вараби (わらび)."
+  # Озвучка: "voicevox" (готовый голос, нужен VOICEVOX) или "qwen" (клон твоего голоса, ~2-3 ГБ VRAM, первый запуск качает 1.5 ГБ)
+  tts_backend: "qwen"
+  tts_ref_audio: "profiles/dmitriy_ref.wav"   # запись голоса; текст берётся из profiles/dmitriy_ref.txt
   tts_url: "http://127.0.0.1:50021"
   tts_speaker_name: "青山龍星"   # мужской спокойный; другие: 玄野武宏, 白上虎太郎, 剣崎雌雄. Пусто = tts_speaker
   tts_speaker: 13

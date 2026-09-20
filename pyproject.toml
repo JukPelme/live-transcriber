@@ -28,6 +28,7 @@ dependencies = [
 qwen = ["qwen-asr"]
 # discord.py>=2.7 тянет davey (DAVE E2EE, обязателен в Discord с 03.2026); расшифровка приёма — патч в discord_bot.py
 discord = ["discord.py[voice]>=2.7", "discord-ext-voice-recv>=0.5.2a179"]
+clone = ["qwen-tts", "soundfile"]
 
 [project.scripts]
 live-transcriber = "live_transcriber.cli:main"
