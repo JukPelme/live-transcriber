@@ -162,6 +162,8 @@ class DiscordConfig:
     tts_ref_audio: str = "profiles/dmitriy_ref.wav"
     tts_ref_text: str = ""
     tts_model: str = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
+    # true = клон с текстом записи (ICL, точнее манера, но с русской записью под японский часто не ставит конец фразы)
+    tts_icl: bool = False
     tts_url: str = "http://127.0.0.1:50021"
     tts_speaker: int = 13
     tts_speaker_name: str = "青山龍星"

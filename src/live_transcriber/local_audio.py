@@ -81,10 +81,11 @@ class InputCapture:
         self.blocks += 1
         raw_peak = float(np.abs(x).max()) if x.size else 0.0
         if self.auto_gain:
-            # Следим за огибающей речи (быстрый подъём, медленный спад) и тянем пик к ~0.5, не выше x20
-            self._env = max(raw_peak, self._env * 0.995)
-            if self._env > 0.01:
-                target = min(20.0, 0.5 / self._env)
+            # Огибающая речи (быстрый подъём, медленный спад); тянем пик речи к ~0.4, не выше x8.
+            # Ниже порога (шум комнаты, −40 дБ) усиление не растёт — иначе шум раздувается до уровня речи
+            self._env = max(raw_peak, self._env * 0.998)
+            if self._env > 0.02:
+                target = min(8.0, 0.4 / self._env)
                 self.gain += (target - self.gain) * 0.05
         if self.gain != 1.0:
             x = np.clip(x * self.gain, -1.0, 1.0)

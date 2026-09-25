@@ -31,9 +31,12 @@ def float_to_discord_pcm(x: np.ndarray, sr: int, out_sr: int = OUT_SR) -> bytes:
 
 class QwenCloneTTS:
     def __init__(self, ref_audio: str, ref_text: str = "", model: str = "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-                 device: str = "auto", lang: str = "ja"):
+                 device: str = "auto", lang: str = "ja", icl: bool = False):
         self.ref_audio = ref_audio
-        self.ref_text = ref_text.strip()
+        # ICL (с текстом записи) точнее копирует манеру, но запись русская, а речь японская: модель путается
+        # и не ставит конец фразы → генерирует до потолка. По умолчанию только вектор голоса (x-vector)
+        self.icl = icl
+        self.ref_text = ref_text.strip() if icl else ""
         self.model_name = model
         self.device = device
         self.lang = LANG.get(lang, lang)
@@ -48,7 +51,7 @@ class QwenCloneTTS:
         if not p.exists():
             self.last_error = f"нет файла записи голоса: {p}"
             return False
-        if not self.ref_text:
+        if self.icl and not self.ref_text:
             txt = p.with_suffix(".txt")
             if txt.exists():
                 self.ref_text = txt.read_text(encoding="utf-8").strip()
@@ -80,7 +83,7 @@ class QwenCloneTTS:
             return b""
         # Без потолка модель на короткой фразе может не поставить точку и генерировать до 2048 токенов
         # (~3 минуты звука при 12 Гц) — поток озвучки «зависает». Японский ~5 знаков/с → секунд = len/4 + 3
-        max_tokens = int(min(1500, 12 * (len(text) / 4 + 3)))
+        max_tokens = int(min(1200, 12 * (len(text) / 5 + 1.5)))
         try:
             with self._lock:
                 wavs, sr = self._model.generate_voice_clone(
@@ -88,7 +91,13 @@ class QwenCloneTTS:
                     do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
                     max_new_tokens=max_tokens)
             self.last_error = ""
-            return float_to_discord_pcm(wavs[0], int(sr))
+            wav = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
+            # Срезаем хвостовую тишину: если модель не поставила конец фразы, дальше идёт пустота до потолка
+            thr = max(1e-3, float(np.abs(wav).max()) * 0.02)
+            idx = np.where(np.abs(wav) > thr)[0]
+            if idx.size:
+                wav = wav[: min(len(wav), idx[-1] + int(0.25 * sr))]
+            return float_to_discord_pcm(wav, int(sr))
         except Exception as e:  # noqa: BLE001
             self.last_error = f"Qwen3-TTS: {e}"
             return b""
