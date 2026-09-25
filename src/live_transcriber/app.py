@@ -639,6 +639,17 @@ class App:
 
 
 def main() -> None:
+    # pythonw (без консоли): sys.stdout/stderr = None, и любая библиотека, пишущая прогресс в stderr
+    # (faster-whisper, huggingface, tqdm), падает с AttributeError. Направляем вывод в app_console.log
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            log = open("app_console.log", "a", encoding="utf-8", buffering=1)
+        except Exception:  # noqa: BLE001
+            log = open(os.devnull, "w")
+        if sys.stdout is None:
+            sys.stdout = log
+        if sys.stderr is None:
+            sys.stderr = log
     # Логи ошибок при запуске без консоли — в файл рядом с приложением
     try:
         App().run()
