@@ -73,6 +73,7 @@ class SubtitleOverlay:
         self._drag_origin: Optional[tuple[int, int, int, int]] = None
         # Колбэк (visible: bool) при показе/скрытии — приложение обновляет кнопку и лог
         self.on_visibility = None
+        self.last_error = ""
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
@@ -81,6 +82,12 @@ class SubtitleOverlay:
             def _setup_in_gui():
                 try:
                     self._setup(self._master)
+                except Exception as e:  # noqa: BLE001
+                    # Иначе ошибка глотается молча и оверлея просто нет
+                    import traceback
+                    self.last_error = f"{e}\n{traceback.format_exc(limit=3)}"
+                    print(f"[overlay] не поднялся: {self.last_error}", file=sys.stderr)
+                    self._root = None
                 finally:
                     self._ready.set()
             try:

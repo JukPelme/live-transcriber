@@ -176,7 +176,7 @@ class Pipeline:
         if cfg.overlay.enabled and self._external_overlay is not None:
             self._overlay = self._external_overlay
             self._overlay.start()
-            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ"))
+            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ " + getattr(self._overlay, "last_error", "")))
         elif cfg.overlay.enabled:
             self._overlay = SubtitleOverlay(
                 lines=cfg.overlay.lines,
@@ -189,7 +189,7 @@ class Pipeline:
                 width_ratio=cfg.overlay.width_ratio,
             )
             self._overlay.start()
-            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ"))
+            self._print_status("Оверлей субтитров: " + ("запущен" if self._overlay.alive else "НЕ ПОДНЯЛСЯ " + getattr(self._overlay, "last_error", "")))
 
         # 2d. Отпечаток голоса стримера (фильтр чужих голосов / бота-озвучки)
         if cfg.speaker.enabled or cfg.speaker.profile:
