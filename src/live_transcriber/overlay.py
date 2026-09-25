@@ -362,6 +362,13 @@ class SubtitleOverlay:
             except Exception:  # noqa: BLE001
                 pass
 
+    def describe(self) -> str:
+        """Где окно: для лога, когда «оверлей запущен, а не видно»."""
+        if self._root is None:
+            return "окна нет"
+        sw, sh = getattr(self, "_screen", (0, 0))
+        return f"окно {self._width}x{self._height()} в ({self._x},{self._y}), экран {sw}x{sh}, спрятан={self._hidden}"
+
     @property
     def visible(self) -> bool:
         """Окно создано и не спрятано."""
