@@ -71,6 +71,8 @@ class SubtitleOverlay:
         self._big = None
         self._small = None
         self._drag_origin: Optional[tuple[int, int, int, int]] = None
+        # Колбэк (visible: bool) при показе/скрытии — приложение обновляет кнопку и лог
+        self.on_visibility = None
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
@@ -200,6 +202,13 @@ class SubtitleOverlay:
 
         self._frame = tk.Frame(root, bg=_TRANSPARENT)
         self._frame.pack(side="bottom" if self.position == "bottom" else "top", fill="x")
+        # Метка-индикатор: оверлей без реплик полностью прозрачен, и не понять, включён ли он и где стоит.
+        # Маленькая плашка всегда видна, пока окно показано; за неё же можно таскать окно.
+        self._badge_font = tkfont.Font(family=self.font, size=11)
+        self._badge = tk.Label(root, text="● субтитры", font=self._badge_font, fg="#c8ff4d", bg=_BG, padx=6, pady=1)
+        self._badge.place(relx=1.0, rely=1.0 if self.position == "bottom" else 0.0,
+                          anchor="se" if self.position == "bottom" else "ne", x=-4, y=-2 if self.position == "bottom" else 2)
+        self._bind_mouse(self._badge)
         self._build_labels()
         self._apply_geometry(initial=True)
         self._build_menu()
@@ -340,6 +349,16 @@ class SubtitleOverlay:
         else:
             self._root.deiconify()
             self._root.attributes("-topmost", True)
+        if self.on_visibility is not None:
+            try:
+                self.on_visibility(not self._hidden)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @property
+    def visible(self) -> bool:
+        """Окно создано и не спрятано."""
+        return self.alive and not self._hidden
 
     def _build_menu(self) -> None:
         tk = self._tk
@@ -357,7 +376,8 @@ class SubtitleOverlay:
         m.add_command(label="Оригинал вкл/выкл  (двойной клик)", command=self._toggle_original)
         m.add_separator()
         m.add_command(label="Сбросить положение", command=self._reset)
-        m.add_command(label="Спрятать  (вернуть: клавиша O в консоли)", command=self._toggle_hidden)
+        m.add_command(label="Спрятать  (вернуть: кнопка «Оверлей» в приложении или O в консоли)",
+                      command=self._toggle_hidden)
         self._menu = m
 
     def toggle_visible(self) -> None:

@@ -185,7 +185,7 @@ class App:
         self.btn_pause.pack(side="left")
         self.btn_marker = ttk.Button(ctl, text="Маркер", command=self._on_marker, state="disabled")
         self.btn_marker.pack(side="left", padx=6)
-        self.btn_ovl = ttk.Button(ctl, text="Оверлей вкл/выкл", command=self._on_toggle_overlay, state="disabled")
+        self.btn_ovl = ttk.Button(ctl, text="Оверлей: выкл", width=16, command=self._on_toggle_overlay, state="disabled")
         self.btn_ovl.pack(side="left")
         ttk.Button(ctl, text="Папка сессий", command=self._open_sessions).pack(side="right")
 
@@ -463,6 +463,7 @@ class App:
                 position=cfg.overlay.position, margin_px=cfg.overlay.margin_px,
                 width_ratio=cfg.overlay.width_ratio, master=self.root,
             )
+            self.overlay.on_visibility = self._on_overlay_visibility
         self.pipeline = Pipeline(
             cfg, debug=False, keyboard=False, overlay=self.overlay,
             on_segment=lambda seg: self._events.put(("segment", seg)),
@@ -560,6 +561,18 @@ class App:
         if self.pipeline and self.running:
             self.pipeline.toggle_overlay()
 
+    def _on_overlay_visibility(self, visible: bool) -> None:
+        """Из GUI-потока (оверлей — Toplevel того же Tk): кнопка и лог показывают текущее состояние."""
+        self.btn_ovl.configure(text="Оверлей: ВКЛ" if visible else "Оверлей: выкл")
+        self._append("Оверлей показан (метка «● субтитры» в правом нижнем углу окна субтитров)" if visible
+                     else "Оверлей спрятан", "status")
+
+    def _refresh_overlay_button(self) -> None:
+        if self.overlay is not None and self.running:
+            self.btn_ovl.configure(state="normal", text="Оверлей: ВКЛ" if self.overlay.visible else "Оверлей: выкл")
+        else:
+            self.btn_ovl.configure(state="disabled", text="Оверлей: выкл")
+
     def _on_close(self) -> None:
         self._save_settings()
         if self.running and self.pipeline:
@@ -602,7 +615,7 @@ class App:
             self.btn_stop.configure(state="normal")
             for b in (self.btn_pause, self.btn_marker):
                 b.configure(state="normal")
-            self.btn_ovl.configure(state="normal" if self.overlay else "disabled")
+            self._refresh_overlay_button()
         elif kind == "stopped":
             self.btn_enroll.configure(text="Записать голос (20с)")
             self.running, self.starting = False, False
