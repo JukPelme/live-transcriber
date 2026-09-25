@@ -589,16 +589,28 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
                       "Проверь discord.local_discord_in в config-ja.yaml")
     mic = None
     if d.speak:
-        mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang))
+        # Тихий микрофон (запись клиента была −46 дБ) → VAD не срабатывает. АРУ подтягивает до рабочего уровня
+        mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang),
+                           gain=d.local_mic_gain, auto_gain=d.local_mic_gain <= 0)
         mic.start()
-        vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang})")
+        vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang}), "
+                      + ("автоусиление" if mic.auto_gain else f"усиление x{mic.gain:g}"))
         if mic.device_name == peer.device_name:
             vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
         vt.say("翻訳、接続しました。テスト、テスト。")
     print("Локальный режим работает. Ctrl+C — выход.", flush=True)
     try:
+        tick = 0
         while True:
             time.sleep(0.5)
+            tick += 1
+            if vt.debug and tick % 6 == 0:
+                # Индикатор уровней: видно, доходит ли звук вообще. Речь — от −30 дБ и выше, тишина ≈ −60…−120
+                parts = [f"Discord {peer.peak_db:.0f} дБ" + ("" if peer.blocks else " (нет данных!)")]
+                if mic:
+                    parts.append(f"микрофон {mic.peak_db:.0f} дБ" + ("" if mic.blocks else " (нет данных!)")
+                                 + (f", x{mic.gain:.1f}" if mic.auto_gain else ""))
+                print("· уровни: " + ", ".join(parts), flush=True)
     except KeyboardInterrupt:
         pass
     finally:

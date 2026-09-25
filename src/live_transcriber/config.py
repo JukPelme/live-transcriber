@@ -134,6 +134,8 @@ class DiscordConfig:
     local_discord_in: str = "Voicemeeter Aux Output"   # устройство записи, куда Voicemeeter отдаёт звук Discord (B2)
     local_mic_in: str = ""                               # твой микрофон; пусто = микрофон по умолчанию
     local_tts_out: str = "Voicemeeter Input"             # устройство вывода, откуда озвучка идёт в виртуальный микрофон (B1)
+    # Усиление микрофона для распознавания: 0 = автоматическое (тихие микрофоны), 1 = как есть, 4 = в 4 раза
+    local_mic_gain: float = 0.0
     token_env: str = "DISCORD_BOT_TOKEN"
     # Автовход в канал при старте (id голосового канала). 0 = ждать /join
     channel_id: int = 0

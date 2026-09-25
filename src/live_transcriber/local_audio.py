@@ -61,7 +61,8 @@ def _find(devices: list[dict], substring: str, want: str) -> Optional[dict]:
 class InputCapture:
     """Захват с устройства записи → callback(float32 mono 16 кГц)."""
 
-    def __init__(self, device: str, on_audio: Callable[[np.ndarray], None], block_ms: int = 30):
+    def __init__(self, device: str, on_audio: Callable[[np.ndarray], None], block_ms: int = 30,
+                 gain: float = 1.0, auto_gain: bool = False):
         self.device_sub = device
         self.on_audio = on_audio
         self.block_ms = block_ms
@@ -69,6 +70,27 @@ class InputCapture:
         self._stream = None
         self._pa = None
         self._running = False
+        # Уровень: пик за последний блок (для индикатора) и АРУ для тихих микрофонов
+        self.gain = float(gain)
+        self.auto_gain = auto_gain
+        self._env = 0.0
+        self.peak_db = -120.0
+        self.blocks = 0
+
+    def _apply_gain(self, x: np.ndarray) -> np.ndarray:
+        self.blocks += 1
+        raw_peak = float(np.abs(x).max()) if x.size else 0.0
+        if self.auto_gain:
+            # Следим за огибающей речи (быстрый подъём, медленный спад) и тянем пик к ~0.5, не выше x20
+            self._env = max(raw_peak, self._env * 0.995)
+            if self._env > 0.01:
+                target = min(20.0, 0.5 / self._env)
+                self.gain += (target - self.gain) * 0.05
+        if self.gain != 1.0:
+            x = np.clip(x * self.gain, -1.0, 1.0)
+        p = float(np.abs(x).max()) if x.size else 0.0
+        self.peak_db = 20 * np.log10(p) if p > 1e-6 else -120.0
+        return x
 
     def start(self) -> None:
         devs = list_audio_devices()
@@ -119,13 +141,13 @@ class InputCapture:
         if not self._running:
             return (None, pyaudio.paComplete)
         try:
-            self.on_audio(self._to_16k(np.frombuffer(in_data, dtype=np.float32)))
+            self.on_audio(self._apply_gain(self._to_16k(np.frombuffer(in_data, dtype=np.float32))))
         except Exception:  # noqa: BLE001
             pass
         return (None, pyaudio.paContinue)
 
     def _sd_cb(self, indata, frames, time_info, status) -> None:
-        self.on_audio(indata[:, 0].copy())
+        self.on_audio(self._apply_gain(indata[:, 0].copy()))
 
     def stop(self) -> None:
         self._running = False
