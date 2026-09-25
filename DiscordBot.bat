@@ -19,7 +19,7 @@ if errorlevel 1 (
 )
 "%PY%" -c "import qwen_tts" 2>nul
 if errorlevel 1 (
-    echo Installing voice clone deps (qwen-tts)...
+    echo Installing voice clone deps qwen-tts...
     "%PY%" -m pip install qwen-tts soundfile
 )
 "%PY%" -m live_transcriber.discord_bot -c config-ja.yaml --debug
