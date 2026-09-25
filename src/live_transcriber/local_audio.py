@@ -1,0 +1,195 @@
+"""Локальный режим переводчика: без бота в Discord.
+
+Звук берём с аудиоустройств ноута (Voicemeeter / VB-Cable), озвучку играем в виртуальный микрофон.
+Windows: PyAudioWPatch (WASAPI). Другие ОС: sounddevice.
+
+  InputCapture(device)  — запись с устройства записи (микрофон, «Voicemeeter Aux Output»), отдаёт float32 16 кГц моно
+  OutputPlayer(device)  — воспроизведение PCM int16 48 кГц стерео (формат, который отдают tts_*) в устройство вывода
+  list_audio_devices()  — имена устройств, чтобы вписать в config
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from typing import Callable, Optional
+
+import numpy as np
+
+TARGET_SR = 16000
+PLAY_SR = 48000
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def list_audio_devices() -> list[dict]:
+    """[{index, name, in, out, loopback}] — только реальные устройства (без loopback-дублей)."""
+    out = []
+    if _is_windows():
+        import pyaudiowpatch as pyaudio
+        p = pyaudio.PyAudio()
+        try:
+            for i in range(p.get_device_count()):
+                d = p.get_device_info_by_index(i)
+                if d.get("hostApi") != p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]:
+                    continue
+                out.append({"index": i, "name": d["name"], "in": int(d.get("maxInputChannels", 0)),
+                            "out": int(d.get("maxOutputChannels", 0)), "loopback": bool(d.get("isLoopbackDevice"))})
+        finally:
+            p.terminate()
+    else:
+        import sounddevice as sd
+        for i, d in enumerate(sd.query_devices()):
+            out.append({"index": i, "name": d["name"], "in": int(d["max_input_channels"]),
+                        "out": int(d["max_output_channels"]), "loopback": False})
+    return out
+
+
+def _find(devices: list[dict], substring: str, want: str) -> Optional[dict]:
+    s = substring.lower().strip()
+    cands = [d for d in devices if d[want] > 0 and not d["loopback"]]
+    if not s:
+        return None
+    for d in cands:
+        if s in d["name"].lower():
+            return d
+    return None
+
+
+class InputCapture:
+    """Захват с устройства записи → callback(float32 mono 16 кГц)."""
+
+    def __init__(self, device: str, on_audio: Callable[[np.ndarray], None], block_ms: int = 30):
+        self.device_sub = device
+        self.on_audio = on_audio
+        self.block_ms = block_ms
+        self.device_name = ""
+        self._stream = None
+        self._pa = None
+        self._running = False
+
+    def start(self) -> None:
+        devs = list_audio_devices()
+        d = _find(devs, self.device_sub, "in")
+        if d is None and self.device_sub:
+            names = ", ".join(x["name"] for x in devs if x["in"] > 0 and not x["loopback"])
+            raise RuntimeError(f"устройство записи «{self.device_sub}» не найдено. Есть: {names}")
+        self._running = True
+        if _is_windows():
+            import pyaudiowpatch as pyaudio
+            self._pa = pyaudio.PyAudio()
+            if d is None:
+                d_idx = self._pa.get_default_input_device_info()["index"]
+            else:
+                d_idx = d["index"]
+            info = self._pa.get_device_info_by_index(d_idx)
+            self.device_name = info["name"]
+            sr = int(info["defaultSampleRate"])
+            ch = max(1, min(2, int(info.get("maxInputChannels", 1))))
+            self._sr, self._ch = sr, ch
+            self._stream = self._pa.open(format=pyaudio.paFloat32, channels=ch, rate=sr, input=True,
+                                         input_device_index=d_idx, frames_per_buffer=int(sr * self.block_ms / 1000),
+                                         stream_callback=self._cb)
+            self._stream.start_stream()
+        else:
+            import sounddevice as sd
+            idx = d["index"] if d else None
+            self.device_name = d["name"] if d else "default"
+            self._sr, self._ch = TARGET_SR, 1
+            self._stream = sd.InputStream(device=idx, samplerate=TARGET_SR, channels=1, dtype="float32",
+                                          blocksize=int(TARGET_SR * self.block_ms / 1000), callback=self._sd_cb)
+            self._stream.start()
+
+    def _to_16k(self, x: np.ndarray) -> np.ndarray:
+        if self._ch > 1:
+            x = x.reshape(-1, self._ch).mean(axis=1)
+        if self._sr != TARGET_SR:
+            n = int(len(x) * TARGET_SR / self._sr)
+            x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+        return x
+
+    def _cb(self, in_data, frame_count, time_info, status):
+        import pyaudiowpatch as pyaudio
+        if not self._running:
+            return (None, pyaudio.paComplete)
+        try:
+            self.on_audio(self._to_16k(np.frombuffer(in_data, dtype=np.float32)))
+        except Exception:  # noqa: BLE001
+            pass
+        return (None, pyaudio.paContinue)
+
+    def _sd_cb(self, indata, frames, time_info, status) -> None:
+        self.on_audio(indata[:, 0].copy())
+
+    def stop(self) -> None:
+        self._running = False
+        if self._stream is not None:
+            try:
+                if _is_windows():
+                    self._stream.stop_stream(); self._stream.close(); self._pa.terminate()
+                else:
+                    self._stream.stop(); self._stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._stream = None
+
+
+class OutputPlayer:
+    """Играет PCM int16 48 кГц стерео в устройство вывода (виртуальный микрофон). Блокирующий play()."""
+
+    def __init__(self, device: str):
+        self.device_sub = device
+        self.device_name = ""
+        self._lock = threading.Lock()
+        self._pa = None
+        self._stream = None
+        self._sr = PLAY_SR
+
+    def start(self) -> None:
+        devs = list_audio_devices()
+        d = _find(devs, self.device_sub, "out")
+        if d is None and self.device_sub:
+            names = ", ".join(x["name"] for x in devs if x["out"] > 0 and not x["loopback"])
+            raise RuntimeError(f"устройство вывода «{self.device_sub}» не найдено. Есть: {names}")
+        if _is_windows():
+            import pyaudiowpatch as pyaudio
+            self._pa = pyaudio.PyAudio()
+            d_idx = d["index"] if d else self._pa.get_default_output_device_info()["index"]
+            info = self._pa.get_device_info_by_index(d_idx)
+            self.device_name = info["name"]
+            self._sr = int(info["defaultSampleRate"])
+            self._stream = self._pa.open(format=pyaudio.paInt16, channels=2, rate=self._sr, output=True,
+                                         output_device_index=d_idx, frames_per_buffer=960)
+        else:
+            import sounddevice as sd
+            self.device_name = d["name"] if d else "default"
+            self._stream = sd.RawOutputStream(device=d["index"] if d else None, samplerate=PLAY_SR, channels=2,
+                                              dtype="int16", blocksize=960)
+            self._stream.start()
+
+    def play(self, pcm: bytes) -> None:
+        if not pcm or self._stream is None:
+            return
+        if self._sr != PLAY_SR:
+            x = np.frombuffer(pcm, dtype=np.int16).reshape(-1, 2).astype(np.float32)
+            n = int(len(x) * self._sr / PLAY_SR)
+            t = np.linspace(0, len(x) - 1, n)
+            y = np.stack([np.interp(t, np.arange(len(x)), x[:, c]) for c in (0, 1)], axis=1)
+            pcm = np.clip(y, -32768, 32767).astype(np.int16).tobytes()
+        with self._lock:
+            step = 960 * 4
+            for i in range(0, len(pcm), step):
+                self._stream.write(pcm[i:i + step])
+
+    def stop(self) -> None:
+        if self._stream is not None:
+            try:
+                if _is_windows():
+                    self._stream.stop_stream(); self._stream.close(); self._pa.terminate()
+                else:
+                    self._stream.stop(); self._stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._stream = None

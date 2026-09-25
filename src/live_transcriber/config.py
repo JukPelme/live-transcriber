@@ -128,6 +128,12 @@ class TwitchConfig:
 @dataclass
 class DiscordConfig:
     """Голосовой бот Discord: отдельный поток на участника, перевод с подписью, кто говорит."""
+    # "bot" — отдельный бот в канале (нужны права на сервере) | "local" — без бота: звук с аудиоустройств
+    # ноута через Voicemeeter, озвучка в виртуальный микрофон. Подстроки имён устройств (python -m ... --list-devices)
+    mode: str = "bot"
+    local_discord_in: str = "Voicemeeter Aux Output"   # устройство записи, куда Voicemeeter отдаёт звук Discord (B2)
+    local_mic_in: str = ""                               # твой микрофон; пусто = микрофон по умолчанию
+    local_tts_out: str = "Voicemeeter Input"             # устройство вывода, откуда озвучка идёт в виртуальный микрофон (B1)
     token_env: str = "DISCORD_BOT_TOKEN"
     # Автовход в канал при старте (id голосового канала). 0 = ждать /join
     channel_id: int = 0

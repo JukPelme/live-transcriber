@@ -33,6 +33,8 @@ from .vad import SileroVAD, SpeechSegment
 DISCORD_SR = 48000     # decoded Opus из Discord: 48 кГц, стерео, int16
 TARGET_SR = 16000
 FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Silero VAD
+LOCAL_PEER_ID = -1     # локальный режим: «собеседник» = всё, что играет Discord
+LOCAL_ME_ID = -2       # локальный режим: мой микрофон
 
 def _boost_thread(thread) -> None:
     """Windows: поднять приоритет потока-плеера discord.py. Он должен слать кадр каждые 20 мс,
@@ -94,7 +96,7 @@ class _UserStream:
     def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str):
         self.user_id, self.name, self.lang = user_id, name, lang
         # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…»
-        mine = bool(cfg.discord.my_user_id) and user_id == cfg.discord.my_user_id
+        mine = user_id == LOCAL_ME_ID or (bool(cfg.discord.my_user_id) and user_id == cfg.discord.my_user_id)
         silence_s = max(cfg.vad.silence_s, cfg.discord.my_silence_s) if mine else cfg.vad.silence_s
         min_speech_s = max(cfg.vad.min_speech_s, 0.5) if mine else cfg.vad.min_speech_s
         self.silence_s = silence_s
@@ -113,6 +115,18 @@ class _UserStream:
         n = (x.size // 3) * 3
         x = x[:n].reshape(-1, 3).mean(axis=1)               # 48 кГц → 16 кГц (речи хватает)
         self._buf = np.concatenate([self._buf, x])
+        self.last_audio = time.time()
+        out = []
+        while self._buf.size >= FRAME:
+            frame, self._buf = self._buf[:FRAME], self._buf[FRAME:]
+            seg = self.vad.process_frame(frame)
+            if seg is not None:
+                out.append(seg)
+        return out
+
+    def feed_f32(self, x: np.ndarray) -> list[SpeechSegment]:
+        """Локальный режим: уже float32 моно 16 кГц (из local_audio.InputCapture)."""
+        self._buf = np.concatenate([self._buf, np.asarray(x, dtype=np.float32)])
         self.last_audio = time.time()
         out = []
         while self._buf.size >= FRAME:
@@ -153,6 +167,8 @@ class VoiceTranslator:
         self._speaker_thread: Optional[threading.Thread] = None
         # build_bot подставляет функцию, возвращающую текущий VoiceClient (или None)
         self.get_vc = lambda: None
+        # Локальный режим: вместо канала Discord озвучка играет в устройство (виртуальный микрофон)
+        self.play_local: Optional[callable] = None
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -244,15 +260,16 @@ class VoiceTranslator:
             return d.my_lang
         return d.user_langs.get(str(user_id), d.default_lang)
 
-    def feed(self, user_id: int, name: str, pcm: bytes) -> None:
+    def feed(self, user_id: int, name: str, pcm: bytes, f32: Optional[np.ndarray] = None,
+             lang: Optional[str] = None) -> None:
         try:
             with self._lock:
                 st = self.streams.get(user_id)
                 if st is None:
-                    st = _UserStream(self.cfg, user_id, name, self.user_lang(user_id))
+                    st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id))
                     self.streams[user_id] = st
                     self._on_status(f"Слушаю {name} ({st.lang})")
-                segs = st.feed(pcm)
+                segs = st.feed_f32(f32) if f32 is not None else st.feed(pcm)
             for seg in segs:
                 self._enqueue(st, seg)
         except Exception as e:  # noqa: BLE001
@@ -297,6 +314,14 @@ class VoiceTranslator:
             pcm = self._speak_q.get()
             if pcm is None:
                 break
+            if self.play_local is not None:
+                try:
+                    if self.debug:
+                        self._on_status(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с")
+                    self.play_local(pcm)
+                except Exception as e:  # noqa: BLE001
+                    self._on_status(f"озвучка в устройство: {e}")
+                continue
             vc = self.get_vc()
             if vc is None or not vc.is_connected():
                 continue
@@ -365,7 +390,7 @@ class VoiceTranslator:
 
     def _process(self, job: UserJob) -> None:
         d = self.cfg.discord
-        if job.user_id == d.my_user_id and d.my_user_id:
+        if job.user_id == LOCAL_ME_ID or (job.user_id == d.my_user_id and d.my_user_id):
             if d.speak:
                 self._process_mine(job)
                 return
@@ -545,15 +570,60 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
     return client
 
 
+def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
+    """Без бота: слушаем вывод Discord с виртуального кабеля и свой микрофон, озвучку играем в виртуальный микрофон."""
+    from .local_audio import InputCapture, OutputPlayer
+
+    d = cfg.discord
+    player = None
+    if d.speak:
+        player = OutputPlayer(d.local_tts_out)
+        player.start()
+        vt.play_local = player.play
+        vt._on_status(f"Озвучка идёт в устройство: {player.device_name}")
+    peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
+    peer.start()
+    vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
+    mic = None
+    if d.speak:
+        mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang))
+        mic.start()
+        vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang})")
+        vt.say("翻訳、接続しました。テスト、テスト。")
+    print("Локальный режим работает. Ctrl+C — выход.", flush=True)
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        peer.stop()
+        if mic:
+            mic.stop()
+        if player:
+            player.stop()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Discord voice translator")
     p.add_argument("-c", "--config", default="config-ja.yaml")
     p.add_argument("--no-overlay", action="store_true")
     p.add_argument("--debug", action="store_true", help="печатать сегменты и пустые ответы whisper")
+    p.add_argument("--local", action="store_true", help="без бота: звук с аудиоустройств (Voicemeeter), см. discord.mode")
+    p.add_argument("--list-devices", action="store_true", help="показать имена аудиоустройств и выйти")
     a = p.parse_args()
+    if a.list_devices:
+        from .local_audio import list_audio_devices
+        for dev in list_audio_devices():
+            if dev["loopback"]:
+                continue
+            kind = "запись" if dev["in"] > 0 else "вывод"
+            print(f"[{kind:6}] {dev['name']}")
+        return
     cfg = load_config(a.config)
+    local = a.local or cfg.discord.mode == "local"
     token = os.environ.get(cfg.discord.token_env, "")
-    if not token:
+    if not token and not local:
         print(f"Нет токена: задай переменную окружения {cfg.discord.token_env}", file=sys.stderr)
         sys.exit(2)
     overlay = None
@@ -565,6 +635,12 @@ def main() -> None:
     _boost_process()
     vt = VoiceTranslator(cfg, overlay=overlay, debug=a.debug)
     vt.start()
+    if local:
+        try:
+            run_local(cfg, vt)
+        finally:
+            vt.stop()
+        return
     client = build_bot(cfg, vt)
     import logging
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")

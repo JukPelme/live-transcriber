@@ -104,6 +104,12 @@ twitch:
   show_chat: false
 
 discord:
+  # Режим: "bot" — отдельный бот в канале (нужны права на сервере) | "local" — без бота, с твоего аккаунта:
+  # звук Discord и микрофон берутся с устройств Voicemeeter, озвучка идёт в виртуальный микрофон (см. DISCORD-LOCAL.md)
+  mode: "local"
+  local_discord_in: "Voicemeeter Aux Output"   # устройство записи с звуком Discord (Voicemeeter B2)
+  local_mic_in: ""                             # твой микрофон, подстрока имени; пусто = микрофон по умолчанию Windows
+  local_tts_out: "Voicemeeter Input"           # устройство вывода для озвучки → в Voicemeeter уходит на B1 = виртуальный микрофон
   # Голосовой бот (python -m live_transcriber.discord_bot -c config-ja.yaml). Токен в переменной окружения
   token_env: "DISCORD_BOT_TOKEN"   # бот pokahz, уже на сервере «перевод» с правами Connect+Speak
   channel_id: 0          # id голосового канала для автовхода, 0 = /join
