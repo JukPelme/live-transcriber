@@ -288,6 +288,13 @@ class VoiceTranslator:
             self._enqueue(st, seg)
 
     def _enqueue(self, st: _UserStream, seg: SpeechSegment) -> None:
+        # Почти тишина (щелчок, звук уведомления) → whisper галлюцинирует словами из подсказки («アンチ、アンチ»)
+        a = np.asarray(seg.audio, dtype=np.float32)
+        rms_db = 20 * np.log10(float(np.sqrt((a * a).mean())) + 1e-9) if a.size else -120.0
+        if rms_db < -50.0:
+            if self.debug:
+                self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с — тишина ({rms_db:.0f} дБ), пропуск")
+            return
         if self.debug:
             self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с")
         try:
@@ -364,17 +371,22 @@ class VoiceTranslator:
         saved_prompt = getattr(tr, "initial_prompt", None)
         if saved_prompt is not None:
             tr.initial_prompt = None
+        t0 = time.perf_counter()
         try:
             res = tr.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
                                 start_time=seg.start_time, end_time=seg.end_time)
         finally:
             if saved_prompt is not None:
                 tr.initial_prompt = saved_prompt
+        t_asr = time.perf_counter() - t0
         if res is None or not res.text.strip():
             if self.debug:
                 self._on_status(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
+        t1 = time.perf_counter()
         ja = self._to_ja.translate(res.text) if self._to_ja else ""
+        if self.debug:
+            self._on_status(f"· whisper {t_asr:.1f}с, перевод {time.perf_counter() - t1:.1f}с")
         if not ja:
             self._on_status(f"[я] {res.text}\n        ru→ja не удался: {self._to_ja.last_error if self._to_ja else 'переводчик выключен'}")
             return
