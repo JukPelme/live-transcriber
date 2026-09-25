@@ -81,7 +81,11 @@ class InputCapture:
             import pyaudiowpatch as pyaudio
             self._pa = pyaudio.PyAudio()
             if d is None:
-                d_idx = self._pa.get_default_input_device_info()["index"]
+                # Микрофон по умолчанию — через WASAPI (иначе PortAudio отдаёт MME-устройство с обрезанным именем)
+                try:
+                    d_idx = self._pa.get_default_wasapi_device(d_in=True)["index"]
+                except Exception:  # noqa: BLE001
+                    d_idx = self._pa.get_default_input_device_info()["index"]
             else:
                 d_idx = d["index"]
             info = self._pa.get_device_info_by_index(d_idx)

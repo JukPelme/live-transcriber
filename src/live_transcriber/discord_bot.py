@@ -584,11 +584,16 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
     peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
     peer.start()
     vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
+    if "voicemeeter" not in peer.device_name.lower():
+        vt._on_status("ВНИМАНИЕ: звук Discord должен идти с устройства Voicemeeter (Out B2), а не с микрофона. "
+                      "Проверь discord.local_discord_in в config-ja.yaml")
     mic = None
     if d.speak:
         mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang))
         mic.start()
         vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang})")
+        if mic.device_name == peer.device_name:
+            vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
         vt.say("翻訳、接続しました。テスト、テスト。")
     print("Локальный режим работает. Ctrl+C — выход.", flush=True)
     try:
