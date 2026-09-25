@@ -71,8 +71,8 @@ class InputCapture:
         self._pa = None
         self._running = False
         # Уровень: пик за последний блок (для индикатора) и АРУ для тихих микрофонов
-        self.gain = float(gain)
         self.auto_gain = auto_gain
+        self.gain = float(gain) if (gain > 0 and not auto_gain) else 1.0
         self._env = 0.0
         self.peak_db = -120.0
         self.blocks = 0
