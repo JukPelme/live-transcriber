@@ -78,11 +78,15 @@ class QwenCloneTTS:
         text = text.strip()
         if not text or self._model is None:
             return b""
+        # Без потолка модель на короткой фразе может не поставить точку и генерировать до 2048 токенов
+        # (~3 минуты звука при 12 Гц) — поток озвучки «зависает». Японский ~5 знаков/с → секунд = len/4 + 3
+        max_tokens = int(min(1500, 12 * (len(text) / 4 + 3)))
         try:
             with self._lock:
                 wavs, sr = self._model.generate_voice_clone(
                     text=text, language=self.lang, voice_clone_prompt=self._prompt,
-                    do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1)
+                    do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
+                    max_new_tokens=max_tokens)
             self.last_error = ""
             return float_to_discord_pcm(wavs[0], int(sr))
         except Exception as e:  # noqa: BLE001

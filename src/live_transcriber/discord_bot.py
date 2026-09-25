@@ -311,9 +311,20 @@ class VoiceTranslator:
         import discord
         import io
         while not self._stop.is_set():
-            pcm = self._speak_q.get()
-            if pcm is None:
+            item = self._speak_q.get()
+            if item is None:
                 break
+            if isinstance(item, str):
+                # Синтез здесь, а не в worker: медленный TTS не должен задерживать распознавание следующих фраз
+                t0 = time.perf_counter()
+                pcm = self._tts.synth(item) if self._tts is not None else b""
+                if not pcm:
+                    self._on_status(f"озвучка не удалась: {self._tts.last_error if self._tts else 'нет TTS'}")
+                    continue
+                if self.debug:
+                    self._on_status(f"· синтез {time.perf_counter() - t0:.1f}с → {len(pcm) / (48000 * 4):.1f}с звука")
+            else:
+                pcm = item
             if self.play_local is not None:
                 try:
                     if self.debug:
@@ -339,14 +350,10 @@ class VoiceTranslator:
         """Озвучить японский текст в канал (проверка связи при входе)."""
         if self._tts is None:
             return
-        pcm = self._tts.synth(ja_text)
-        if pcm:
-            try:
-                self._speak_q.put_nowait(pcm)
-            except queue.Full:
-                pass
-        else:
-            self._on_status(f"озвучка не удалась: {self._tts.last_error}")
+        try:
+            self._speak_q.put_nowait(ja_text)
+        except queue.Full:
+            pass
 
     def _process_mine(self, job: UserJob) -> None:
         seg = job.segment
@@ -379,12 +386,8 @@ class VoiceTranslator:
             self._overlay.push(f"я → {ja}", res.text)
         if self._tts is None:
             return
-        pcm = self._tts.synth(ja)
-        if not pcm:
-            self._on_status(f"озвучка не удалась: {self._tts.last_error}")
-            return
         try:
-            self._speak_q.put_nowait(pcm)
+            self._speak_q.put_nowait(ja)   # синтез — в потоке озвучки, чтобы не тормозить распознавание
         except queue.Full:
             self._on_status("очередь озвучки переполнена, фраза пропущена")
 
