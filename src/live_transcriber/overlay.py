@@ -237,9 +237,12 @@ class SubtitleOverlay:
         elif not initial and self.position == "bottom":
             # При смене высоты держим нижний край на месте
             self._y = self._bottom - h
+        # Окно целиком на основном экране: раньше допускалось «100 px у края», и после перетаскивания
+        # между мониторами оверлей уезжал за экран (x=1607 при ширине 1365 на экране 1707)
+        self._width = min(self._width, sw)
+        self._x = max(0, min(self._x, sw - self._width))
+        self._y = max(0, min(self._y, sh - h))
         self._bottom = self._y + h
-        self._x = max(-self._width + 100, min(self._x, sw - 100))
-        self._y = max(0, min(self._y, sh - 40))
         self._root.geometry(f"{self._width}x{h}+{self._x}+{self._y}")
         for lo, lt in self._labels:
             lt.configure(wraplength=self._width - 40)
