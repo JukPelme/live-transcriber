@@ -196,6 +196,7 @@ class SubtitleOverlay:
 
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         self._screen = (sw, sh)
+        self._vbounds = self._virtual_bounds()
         self._width = int(sw * self.width_ratio)
         self._x = (sw - self._width) // 2
         # Низ окна прижат к margin от края; верх пересчитывается от высоты
@@ -221,6 +222,22 @@ class SubtitleOverlay:
         self._build_menu()
         root.after(100, self._tick)
 
+    def _virtual_bounds(self) -> tuple[int, int, int, int]:
+        """(x0, y0, w, h) всего рабочего стола. На Windows — все мониторы сразу: у левого монитора
+        координаты отрицательные, и обрезка по одному экрану выкидывала окно в никуда."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                u = ctypes.windll.user32
+                x0, y0 = u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # SM_XVIRTUALSCREEN / SM_Y
+                w, h = u.GetSystemMetrics(78), u.GetSystemMetrics(79)     # SM_CXVIRTUALSCREEN / SM_CY
+                if w > 0 and h > 0:
+                    return int(x0), int(y0), int(w), int(h)
+            except Exception:  # noqa: BLE001
+                pass
+        sw, sh = self._screen
+        return 0, 0, sw, sh
+
     def _small_size(self) -> int:
         return max(10, int(self.font_size * 0.55))
 
@@ -237,11 +254,11 @@ class SubtitleOverlay:
         elif not initial and self.position == "bottom":
             # При смене высоты держим нижний край на месте
             self._y = self._bottom - h
-        # Окно целиком на основном экране: раньше допускалось «100 px у края», и после перетаскивания
-        # между мониторами оверлей уезжал за экран (x=1607 при ширине 1365 на экране 1707)
-        self._width = min(self._width, sw)
-        self._x = max(0, min(self._x, sw - self._width))
-        self._y = max(0, min(self._y, sh - h))
+        # Держим окно целиком внутри рабочего стола (все мониторы), иначе оно уезжает за край и «теряется»
+        vx, vy, vw, vh = getattr(self, "_vbounds", (0, 0, sw, sh))
+        self._width = min(self._width, vw)
+        self._x = max(vx, min(self._x, vx + vw - self._width))
+        self._y = max(vy, min(self._y, vy + vh - h))
         self._bottom = self._y + h
         self._root.geometry(f"{self._width}x{h}+{self._x}+{self._y}")
         for lo, lt in self._labels:
@@ -343,6 +360,21 @@ class SubtitleOverlay:
         self._build_labels()
         self._apply_geometry()
         self._save_state()
+
+    def recenter(self) -> None:
+        """Вернуть окно на главный экран и показать. Потокобезопасно: зовётся из GUI приложения."""
+        if self._root is None:
+            return
+        def _do():
+            self._vbounds = self._virtual_bounds()   # мониторы могли переключиться
+            if self._hidden:
+                self._toggle_hidden()
+            self._reset()
+            self._root.attributes("-topmost", True)
+        try:
+            self._root.after(0, _do)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _reset(self) -> None:
         sw, sh = self._screen

@@ -187,6 +187,9 @@ class App:
         self.btn_marker.pack(side="left", padx=6)
         self.btn_ovl = ttk.Button(ctl, text="Оверлей: выкл", width=16, command=self._on_toggle_overlay, state="disabled")
         self.btn_ovl.pack(side="left")
+        self.btn_ovl_home = ttk.Button(ctl, text="На главный экран", command=self._on_recenter_overlay,
+                                       state="disabled")
+        self.btn_ovl_home.pack(side="left", padx=6)
         ttk.Button(ctl, text="Папка сессий", command=self._open_sessions).pack(side="right")
 
         # --- настройки
@@ -561,6 +564,11 @@ class App:
         if self.pipeline and self.running:
             self.pipeline.toggle_overlay()
 
+    def _on_recenter_overlay(self) -> None:
+        if self.pipeline and self.running:
+            self.pipeline.recenter_overlay()
+            self._append("Оверлей возвращён на главный экран (снизу по центру)", "status")
+
     def _on_overlay_visibility(self, visible: bool) -> None:
         """Из GUI-потока (оверлей — Toplevel того же Tk): кнопка и лог показывают текущее состояние."""
         self.btn_ovl.configure(text="Оверлей: ВКЛ" if visible else "Оверлей: выкл")
@@ -568,10 +576,10 @@ class App:
                      else "Оверлей спрятан", "status")
 
     def _refresh_overlay_button(self) -> None:
-        if self.overlay is not None and self.running:
-            self.btn_ovl.configure(state="normal", text="Оверлей: ВКЛ" if self.overlay.visible else "Оверлей: выкл")
-        else:
-            self.btn_ovl.configure(state="disabled", text="Оверлей: выкл")
+        on = self.overlay is not None and self.running
+        self.btn_ovl.configure(state="normal" if on else "disabled",
+                               text="Оверлей: ВКЛ" if (on and self.overlay.visible) else "Оверлей: выкл")
+        self.btn_ovl_home.configure(state="normal" if on else "disabled")
 
     def _on_close(self) -> None:
         self._save_settings()

@@ -637,6 +637,11 @@ class Pipeline:
         if self._overlay is not None:
             self._overlay.toggle_visible()
 
+    def recenter_overlay(self) -> None:
+        """Вернуть оверлей на главный экран (для GUI, если он уехал на другой монитор)."""
+        if self._overlay is not None:
+            self._overlay.recenter()
+
     @property
     def paused(self) -> bool:
         return self._paused
