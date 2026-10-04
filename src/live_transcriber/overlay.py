@@ -74,6 +74,7 @@ class SubtitleOverlay:
         # Колбэк (visible: bool) при показе/скрытии — приложение обновляет кнопку и лог
         self.on_visibility = None
         self.last_error = ""
+        self._dpi_scale = 1.0
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
@@ -127,9 +128,14 @@ class SubtitleOverlay:
             st = json.loads(self.state_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             return
-        self._x = st.get("x", self._x)
-        self._y = st.get("y", self._y)
-        self._width = st.get("width", self._width)
+        # Старые файлы писались до включения DPI-awareness — в «виртуальных» пикселях основного экрана.
+        # Пересчитываем в настоящие, иначе сохранённое положение окажется не там, где было (см. dpi.py)
+        k = float(self._dpi_scale) / float(st.get("scale", 1.0) or 1.0)
+        def _px(v):
+            return int(round(v * k)) if isinstance(v, (int, float)) else v
+        self._x = _px(st.get("x", self._x))
+        self._y = _px(st.get("y", self._y))
+        self._width = _px(st.get("width", self._width))
         self.font_size = int(st.get("font_size", self.font_size))
         self.max_lines = max(1, int(st.get("lines", self.max_lines)))
         self.show_original = bool(st.get("show_original", self.show_original))
@@ -141,6 +147,7 @@ class SubtitleOverlay:
             "x": self._x, "y": self._y, "width": self._width,
             "font_size": self.font_size, "lines": self.max_lines,
             "show_original": self.show_original,
+            "scale": self._dpi_scale,   # чтобы при смене масштаба Windows положение не «уезжало»
         }
         try:
             self.state_path.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -181,8 +188,12 @@ class SubtitleOverlay:
         else:
             root = root_or_master
 
+        from .dpi import apply_tk_scaling, primary_scale
+
         self._tk = tk
         self._root = root
+        # Своё окно (консольный режим) — масштабируем шрифты здесь; как Toplevel это уже сделало приложение
+        self._dpi_scale = apply_tk_scaling(root) if self._master is None else primary_scale()
         root.overrideredirect(True)          # без рамки
         root.attributes("-topmost", True)    # поверх всех окон
         root.configure(bg=_TRANSPARENT)

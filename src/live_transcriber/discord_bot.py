@@ -665,6 +665,8 @@ def main() -> None:
         overlay = SubtitleOverlay(lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
                                   fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
                                   width_ratio=o.width_ratio)
+    from .dpi import enable_dpi_awareness
+    enable_dpi_awareness()       # до создания окна оверлея, иначе промах мимо второго монитора
     _boost_process()
     vt = VoiceTranslator(cfg, overlay=overlay, debug=a.debug)
     vt.start()

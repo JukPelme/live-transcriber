@@ -40,8 +40,11 @@ class App:
         import tkinter as tk
         from tkinter import ttk
 
+        from .dpi import apply_tk_scaling
+
         self.tk, self.ttk = tk, ttk
         self.root = tk.Tk()
+        self.dpi_scale = apply_tk_scaling(self.root)
         self.root.title("Live Transcriber")
         self.root.configure(bg=BG)
         self.root.minsize(560, 620)
@@ -660,6 +663,10 @@ class App:
 
 
 def main() -> None:
+    # ДО создания Tk: иначе окна считаются в виртуальных пикселях основного экрана и промахиваются
+    # мимо монитора с другим масштабом (см. dpi.py)
+    from .dpi import enable_dpi_awareness
+    enable_dpi_awareness()
     # pythonw (без консоли): sys.stdout/stderr = None, и любая библиотека, пишущая прогресс в stderr
     # (faster-whisper, huggingface, tqdm), падает с AttributeError. Направляем вывод в app_console.log
     if sys.stdout is None or sys.stderr is None:
