@@ -11,7 +11,7 @@
 
 Что мерит (пропускает недоступные):
   local        — LM Studio на localhost:1234 (модель, которая сейчас загружена)
-  flash        — google/gemini-3.8-flash через OpenRouter (как в config-ja.yaml сейчас)
+  flash        — google/gemini-3.8-flash через OpenRouter (как в config-discord.yaml сейчас)
   flash-lite   — google/gemini-3.5-flash-lite через OpenRouter (дешевле и обычно быстрее)
 
 Смотри не только на цифры, но и на сами переводы: нам нужен разговорный геймерский японский
@@ -64,7 +64,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("phrases", nargs="?", help="файл с фразами (по одной на строку)")
     ap.add_argument("--repeat", type=int, default=1, help="прогонов на фразу (медиана), по умолчанию 1")
-    ap.add_argument("--config", default="config-ja.yaml", help="откуда взять системный промпт и домен")
+    ap.add_argument("--config", default="config-discord.yaml", help="откуда взять системный промпт и домен")
     args = ap.parse_args()
 
     cfg_mod = _load("lt_cfg", "src/live_transcriber/config.py")

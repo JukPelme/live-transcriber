@@ -5,8 +5,8 @@
 
 Использование:
     python test_from_file.py recording.wav
-    python test_from_file.py stream.mp3 -c config-ja.yaml          # японский + перевод + оверлей
-    python test_from_file.py stream.mp3 -c config-ja.yaml --no-overlay --realtime
+    python test_from_file.py stream.mp3 -c config-stream.yaml          # японский + перевод + оверлей
+    python test_from_file.py stream.mp3 -c config-stream.yaml --no-overlay --realtime
     python test_from_file.py meeting.wav --language auto
 """
 

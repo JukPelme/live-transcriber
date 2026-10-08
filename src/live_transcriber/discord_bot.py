@@ -4,7 +4,7 @@
 значит нет наложенных голосов и не нужна диаризация. Кто говорит — подписано.
 
 Зависимости: pip install "discord.py[voice]" discord-ext-voice-recv
-Запуск:      python -m live_transcriber.discord_bot -c config-ja.yaml
+Запуск:      python -m live_transcriber.discord_bot -c config-discord.yaml
 Команды в Discord (slash): /join — зайти в твой голосовой канал, /leave — выйти.
 Токен: переменная окружения из discord.token_env (по умолчанию DISCORD_VOICE_BOT_TOKEN).
 """
@@ -102,10 +102,16 @@ class _UserStream:
         silence_s = max(cfg.vad.silence_s, cfg.discord.my_silence_s) if mine else cfg.vad.silence_s
         min_speech_s = max(cfg.vad.min_speech_s, 0.5) if mine else cfg.vad.min_speech_s
         self.silence_s = silence_s
+        self.mine = mine
+        # Детектор конца фразы — ТОЛЬКО на своей речи. Там он и нужен: это её ради мы ждём
+        # лишние my_silence_s. На чужой речи выигрыша нет (пауза и так 0.5 с), а ошибка детектора
+        # дробит фразу на огрызки, после которых whisper досочиняет слова из подсказки.
+        # Поймано вживую на стриме 08.10: поток «Куро-сан…», «Айтем…» вместо реплик
         self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=min_speech_s,
                              silence_s=silence_s, soft_cut_s=cfg.vad.soft_cut_s,
                              soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
-                             sample_rate=TARGET_SR, turn_detector=turn_detector,
+                             sample_rate=TARGET_SR,
+                             turn_detector=turn_detector if mine else None,
                              turn_check_silence_s=cfg.vad.turn_check_silence_s)
         self._buf = np.zeros(0, dtype=np.float32)
         self.last_audio = time.time()
@@ -630,7 +636,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
     vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
     if "voicemeeter" not in peer.device_name.lower():
         vt._on_status("ВНИМАНИЕ: звук Discord должен идти с устройства Voicemeeter (Out B2), а не с микрофона. "
-                      "Проверь discord.local_discord_in в config-ja.yaml")
+                      "Проверь discord.local_discord_in в config-discord.yaml")
     mic = None
     if d.speak:
         # Тихий микрофон (запись клиента была −46 дБ) → VAD не срабатывает. АРУ подтягивает до рабочего уровня
@@ -667,7 +673,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Discord voice translator")
-    p.add_argument("-c", "--config", default="config-ja.yaml")
+    p.add_argument("-c", "--config", default="config-discord.yaml")
     p.add_argument("--no-overlay", action="store_true")
     p.add_argument("--debug", action="store_true", help="печатать сегменты и пустые ответы whisper")
     p.add_argument("--local", action="store_true", help="без бота: звук с аудиоустройств (Voicemeeter), см. discord.mode")

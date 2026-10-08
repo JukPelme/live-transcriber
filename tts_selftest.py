@@ -1,20 +1,17 @@
 """Диагностика озвучки: где считает, сколько занимает, что звучит.
 
-Зачем. Клон голоса (Qwen3-TTS) замеряли 19.09 — 8-12 с на фразу против 0.3 с у VOICEVOX, и из-за
-этого клон отложили. Но 0.6B на RTX 5080 обязан синтезировать фразу за доли секунды, значит дело
-не в модели. Два правдоподобных объяснения, и оба видны по цифрам:
-  1) считает CPU — pip install qwen-tts тянет torch как зависимость и может положить CPU-сборку
-     поверх cu128 (тогда в логе будет «БЕЗ CUDA»);
-  2) модель не ставит конец фразы и генерирует тишину до потолка токенов (тогда «тишины срезано»).
+Главное число — RTF (время синтеза / длительность звука). Нужен RTF < 0.3: тогда озвучка
+не отстаёт от разговора. RTF > 1 значит, что синтез идёт дольше, чем длится сама фраза.
+
+Замеры на RTX 5080 Laptop (08.10.2026): обычный рантайм qwen-tts дал 1.85–2.15 (причина не в
+железе, а в ~500 запусках CUDA-ядер на каждый шаг генерации), с faster-qwen3-tts — 0.45.
+Первая фраза после старта всегда медленнее: идёт захват CUDA-графов.
 
 Запуск (venv активирован, из папки проекта):
-    python tts_selftest.py                  # бэкенд из config-ja.yaml
+    python tts_selftest.py                   # бэкенд из config-discord.yaml
     python tts_selftest.py --backend qwen    # явно клон голоса
     python tts_selftest.py --backend voicevox
     python tts_selftest.py --save out        # сложить .wav рядом, чтобы послушать
-
-Что смотреть: RTF (время синтеза / длительность звука). Нужен RTF < 0.3 — тогда озвучка
-не отстаёт от разговора. RTF > 1 означает, что синтез идёт медленнее, чем длится сама фраза.
 """
 
 from __future__ import annotations
@@ -54,7 +51,7 @@ def save_wav(path: Path, pcm: bytes, sr: int = 48000) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", choices=["qwen", "voicevox"], help="по умолчанию из конфига")
-    ap.add_argument("--config", default="config-ja.yaml")
+    ap.add_argument("--config", default="config-discord.yaml")
     ap.add_argument("--save", help="папка для .wav")
     args = ap.parse_args()
 

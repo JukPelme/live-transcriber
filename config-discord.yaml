@@ -1,0 +1,150 @@
+# ============================================================
+# ПРЕСЕТ 2 из 2: разговор в Discord. Собеседник → русские субтитры на оверлее,
+# твоя русская речь → японский → озвучка в микрофон.
+# Запуск: DiscordLocal.bat (локальный режим через Voicemeeter, бот не нужен)
+#
+# Первый пресет — config-stream.yaml (перевод стримов). Файлы разделены намеренно:
+# правка одного режима больше не задевает другой, код при этом общий.
+# Настройка звука и разбор задержек: DISCORD-LOCAL.md
+# ============================================================
+
+audio:
+  device: null          # null = дефолтное устройство вывода (то, куда играет браузер)
+  sample_rate: 16000
+  channels: 1
+  block_ms: 30
+
+vad:
+  threshold: 0.2
+  min_speech_s: 0.3
+  # Короче пауза = быстрее выдача, но больше обрывков фраз. 0.4-0.6 для стримов
+  silence_s: 0.5
+  # Мягкая разрезка: 3с давала обрывки («のよ。», «が。») и ломала распознавание. 4.5с — компромисс с лагом
+  soft_cut_s: 4.5
+  soft_cut_prob: 0.7
+  max_speech_s: 10.0
+  # --- Smart Turn v3.2: конец фразы по смыслу, а не по длине паузы.
+  # Работает ТОЛЬКО на твоей речи — её ради мы и ждём лишние my_silence_s (0.8 с). На паузе
+  # turn_check_silence_s модель слушает последние 8 с и решает, закончена ли фраза: «да» — уходит
+  # в перевод сразу, «нет» — досиживаем 0.8 с как раньше. Экономия ~0.5 с на каждой реплике.
+  # Речь собеседника детектор не трогает (там пауза и так короткая, а ошибка дробила бы фразы).
+  # Первый запуск качает 8 МБ в кэш (%LOCALAPPDATA%\live-transcriber). Выключить: turn_detection: false
+  turn_detection: true
+  turn_threshold: 0.6        # 0.5 = чаще режет досрочно, 0.7 = осторожнее (вероятности поляризованы: ~0.9 / ~0.15)
+  turn_check_silence_s: 0.25
+  turn_budget_ms: 120        # если на твоём железе инференс медленнее — детектор сам отключится и скажет
+  turn_provider: "auto"      # auto | cpu | cuda (cuda требует onnxruntime-gpu, берёт fp32-версию 32 МБ)
+
+transcription:
+  # Движок: "whisper" | "qwen3-asr" (Qwen3-ASR-1.7B: на японском ~25% меньше ошибок, чем turbo; pip install qwen-asr)
+  backend: "whisper"
+  qwen_model: "Qwen/Qwen3-ASR-1.7B"
+  # turbo и large-v3 на японском дали одинаковые ошибки (проверено 09.09) — large-v3 не стоит задержки
+  model: "large-v3-turbo"
+  device: "auto"
+  compute_type: "float16"
+  language: "ja"
+  # 5 → 3: ускоряет декодирование, потеря качества незаметна на разговорной речи
+  beam_size: 3
+  # Подсказка Whisper: имена и слова, которые он иначе коверкает. Меняй под собеседника.
+  # Осторожно: на тихих сегментах whisper досочиняет слова ИЗ ЭТОЙ строки, не раздувай её
+  initial_prompt: "わらび、デッドロック。"
+  # Скользящий контекст: на стримах с озвучкой чата вредит (подгоняет звук под подсказку), на клипах помогает
+  rolling_context: false
+
+diarization:
+  # Один говорящий: метка всегда "Stream". Метки по высоте голоса (:1/:2/:3) на стриме — шум
+  enabled: false
+  pitch_threshold: 0.45
+  energy_weight: 0.2
+  centroid_weight: 0.5
+  max_speakers: 3
+  memory_s: 300.0
+
+output:
+  dir: "./sessions"
+  filename_template: "stream_%Y%m%d_%H%M%S.json"
+  console: true
+  rich_console: true
+
+translation:
+  enabled: true
+  # "llm" — LLM с контекстом прошлых реплик через LM Studio (localhost:1234). Качество на голову выше NLLB.
+  # "nllb" — локальная NMT без контекста, запасной вариант, если LM Studio не запущен.
+  backend: "llm"
+  llm_base_url: "http://localhost:1234/v1"
+  # Пусто = первая модель, которую отдаёт LM Studio. Иначе точный id, как в LM Studio (Developer → API)
+  llm_model: ""
+  llm_context_lines: 6
+  llm_temperature: 0.2
+  llm_timeout_s: 20.0
+  # Описание стрима для промпта: кто говорит (пол!), о чём, игра. Сильно влияет на род глаголов и имена.
+  domain: "Японская стримерша (девушка) болтает с чатом. Под стрим уточняй в приложении: поле «Контекст стрима»."
+  # NLLB (backend: nllb)
+  model: "facebook/nllb-200-distilled-1.3B"
+  src_lang: "ja"
+  tgt_lang: "ru"
+  device: "auto"
+  compute_type: "float16"
+  num_beams: 2
+  # Словарь: для llm идёт в промпт, для nllb подменяется в тексте до перевода
+  glossary:
+    "配信": "стрим"
+    "アンチ": "хейтеры"
+    "クロヱ": "Хлоя"
+
+overlay:
+  enabled: true
+  lines: 3
+  font_size: 28
+  font: "Segoe UI"
+  show_original: true
+  fade_s: 8.0
+  position: "bottom"
+  margin_px: 80
+  width_ratio: 0.8
+
+speaker:
+  # Фильтр «только голос стримера» (бот-озвучка чата, гости — не распознаются). Профиль пишется кнопкой в приложении
+  enabled: false
+  profile: ""
+  threshold: 0.35
+  min_check_s: 1.2
+  enroll_seconds: 20.0
+
+# Секция twitch в этом пресете не используется — она для config-stream.yaml
+twitch:
+  enabled: false
+  channel: "wawawawarabi"
+  delay_s: 4.0
+  show_chat: false
+
+discord:
+  # Режим: "bot" — отдельный бот в канале (нужны права на сервере) | "local" — без бота, с твоего аккаунта:
+  # звук Discord и микрофон берутся с устройств Voicemeeter, озвучка идёт в виртуальный микрофон (см. DISCORD-LOCAL.md)
+  mode: "local"
+  local_discord_in: "Voicemeeter Aux Output"   # устройство записи с звуком Discord (Voicemeeter B2)
+  local_mic_in: ""                             # твой микрофон, подстрока имени; пусто = микрофон по умолчанию Windows
+  local_tts_out: "Voicemeeter Input"           # устройство вывода для озвучки → в Voicemeeter уходит на B1 = виртуальный микрофон
+  # Голосовой бот (python -m live_transcriber.discord_bot -c config-ja.yaml). Токен в переменной окружения
+  token_env: "DISCORD_BOT_TOKEN"   # бот pokahz, уже на сервере «перевод» с правами Connect+Speak
+  channel_id: 0          # id голосового канала для автовхода, 0 = /join
+  my_user_id: 0          # твой Discord user_id (ПКМ по себе → Копировать ID, нужен режим разработчика)
+  my_lang: "ru"
+  translate_me: false
+  default_lang: "ja"
+  user_langs: {}
+  # --- Шаг 2: твоя русская речь → японский → бот говорит в канале. Нужны my_user_id, VOICEVOX и OPENROUTER_API_KEY
+  speak: true
+  my_silence_s: 0.8      # пауза, после которой твоя фраза считается законченной; больше = целые фразы
+  to_ja_base_url: "https://openrouter.ai/api/v1"
+  to_ja_model: "google/gemini-3.8-flash"
+  to_ja_api_key_env: "OPENROUTER_API_KEY"
+  to_ja_domain: "Голосовой чат в игре Deadlock, собеседница — японская стримерша Вараби (わらび)."
+  # Озвучка: "voicevox" (готовый голос, нужен VOICEVOX) или "qwen" (клон твоего голоса, ~2-3 ГБ VRAM, первый запуск качает 1.5 ГБ)
+  tts_backend: "qwen"
+  tts_ref_audio: "profiles/dmitriy_ref.wav"   # запись голоса; текст берётся из profiles/dmitriy_ref.txt
+  tts_url: "http://127.0.0.1:50021"
+  tts_speaker_name: "青山龍星"   # мужской спокойный; другие: 玄野武宏, 白上虎太郎, 剣崎雌雄. Пусто = tts_speaker
+  tts_speaker: 13
+  tts_speed: 1.1

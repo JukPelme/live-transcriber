@@ -121,6 +121,8 @@ class Pipeline:
 
         # 2. Загрузка моделей
         self._print_status("Загрузка Silero VAD...")
+        # На стриме детектор конца фразы по умолчанию выключен (config-stream.yaml): пауза тут и так
+        # короткая, ускорять нечего, а ошибка детектора рубит речь на огрызки — проверено 08.10
         from .turn_detector import make_turn_detector
         self._turn = make_turn_detector(cfg.vad, log=self._print_status)
         self._vad = SileroVAD(

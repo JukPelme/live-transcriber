@@ -22,5 +22,5 @@ if errorlevel 1 (
     echo Installing voice clone deps qwen-tts...
     "%PY%" -m pip install qwen-tts soundfile
 )
-"%PY%" -m live_transcriber.discord_bot -c config-ja.yaml --local --debug
+"%PY%" -m live_transcriber.discord_bot -c config-discord.yaml --local --debug
 pause

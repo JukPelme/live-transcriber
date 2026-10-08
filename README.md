@@ -118,13 +118,13 @@ live-transcriber -c my_config.yaml
 
 ```bash
 # Пресет для японских Twitch-стримов: turbo-модель, перевод, оверлей, глоссарий ников
-live-transcriber -c config-ja.yaml
+live-transcriber -c config-stream.yaml
 
 # То же вручную поверх обычного конфига
 live-transcriber --language ja --translate ja:ru --overlay --model large-v3-turbo
 
 # Оверлей мешает — только консоль
-live-transcriber -c config-ja.yaml --no-overlay
+live-transcriber -c config-stream.yaml --no-overlay
 ```
 
 Первый запуск скачает NLLB-200-distilled-600M (~2.4 ГБ) в кэш HuggingFace. VRAM: turbo ~6 ГБ + NLLB ~1.5 ГБ.
@@ -151,7 +151,7 @@ live-transcriber -c config-ja.yaml --no-overlay
 Если качество перевода хромает: `num_beams: 4`, или модель `facebook/nllb-200-distilled-1.3B` (~5 ГБ VRAM).
 
 Глоссарий (`translation.glossary`) подменяет ники и термины в японском тексте ДО перевода — NLLB
-копирует кириллицу как есть. Пример в `config-ja.yaml`.
+копирует кириллицу как есть. Пример в `config-stream.yaml`.
 
 #### Перевод через LLM (рекомендуется)
 
@@ -173,7 +173,7 @@ NLLB переводит каждую фразу в вакууме и не зна
 Отладка на записи стрима без эфира:
 
 ```bash
-python test_from_file.py stream.mp3 -c config-ja.yaml --no-overlay
+python test_from_file.py stream.mp3 -c config-stream.yaml --no-overlay
 ```
 
 В конце печатает среднее время ASR и MT на реплику — по нему видно, что тормозит.
