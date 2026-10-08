@@ -154,10 +154,13 @@ class VoiceTranslator:
     """Обработчик: очередь сегментов → whisper → перевод → оверлей/лог. Не зависит от Discord."""
 
     def __init__(self, cfg: AppConfig, on_status=None, on_line=None, overlay: Optional[SubtitleOverlay] = None,
-                 debug: bool = False):
+                 debug: bool = False, on_debug=None):
         self.cfg = cfg
         self.debug = debug
         self._on_status = on_status or (lambda m: print(m, flush=True))
+        # Технический поток (уровни, тайминги, длины сегментов) идёт отдельно: в консоли он полезен,
+        # а в окне приложения забивает реплики так, что их не найти
+        self._on_debug = on_debug or (lambda m: print(m, flush=True))
         self._on_line = on_line
         self._overlay = overlay
         self._q: queue.Queue = queue.Queue(maxsize=200)
@@ -315,7 +318,7 @@ class VoiceTranslator:
         rms_db = 20 * np.log10(float(np.sqrt((a * a).mean())) + 1e-9) if a.size else -120.0
         if rms_db < -50.0:
             if self.debug:
-                self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с — тишина ({rms_db:.0f} дБ), пропуск")
+                self._on_debug(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с — тишина ({rms_db:.0f} дБ), пропуск")
             return
         if self.debug:
             # Видно, закрыл ли фразу детектор (и за сколько) или досидел таймер — иначе причину
@@ -374,7 +377,7 @@ class VoiceTranslator:
             if self.play_local is not None:
                 try:
                     if self.debug:
-                        self._on_status(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с")
+                        self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с")
                     self.play_local(pcm)
                 except Exception as e:  # noqa: BLE001
                     self._on_status(f"озвучка в устройство: {e}")
@@ -386,7 +389,7 @@ class VoiceTranslator:
                 while vc.is_playing():
                     time.sleep(0.05)
                 if self.debug:
-                    self._on_status(f"· говорю в канал: {len(pcm) / (48000 * 4):.1f}с")
+                    self._on_debug(f"· говорю в канал: {len(pcm) / (48000 * 4):.1f}с")
                 vc.play(discord.PCMAudio(io.BytesIO(pcm)))
                 _boost_thread(getattr(vc, "_player", None))
             except Exception as e:  # noqa: BLE001
@@ -419,7 +422,7 @@ class VoiceTranslator:
         t_asr = time.perf_counter() - t0
         if res is None or not res.text.strip():
             if self.debug:
-                self._on_status(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
+                self._on_debug(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
         t1 = time.perf_counter()
         hits0 = self._to_ja.cache_hits if self._to_ja else 0
@@ -461,7 +464,7 @@ class VoiceTranslator:
                                            start_time=seg.start_time, end_time=seg.end_time)
         if res is None:
             if self.debug:
-                self._on_status(f"· whisper: пусто ({job.name}, {seg.end_time - seg.start_time:.1f}с)")
+                self._on_debug(f"· whisper: пусто ({job.name}, {seg.end_time - seg.start_time:.1f}с)")
             return
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
@@ -633,8 +636,11 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
     return client
 
 
-def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
-    """Без бота: слушаем вывод Discord с виртуального кабеля и свой микрофон, озвучку играем в виртуальный микрофон."""
+def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Event] = None) -> None:
+    """Без бота: слушаем вывод Discord с виртуального кабеля и свой микрофон, озвучку играем в виртуальный микрофон.
+
+    stop: событие для остановки снаружи. Из консоли не нужно (там Ctrl+C), а окну приложения
+    нужен способ попросить выйти, не убивая процесс."""
     from .local_audio import InputCapture, OutputPlayer
 
     d = cfg.discord
@@ -661,10 +667,10 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
         if mic.device_name == peer.device_name:
             vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
         vt.say("翻訳、接続しました。テスト、テスト。")
-    print("Локальный режим работает. Ctrl+C — выход.", flush=True)
+    vt._on_status("Локальный режим работает.")
     try:
         tick = 0
-        while True:
+        while not (stop is not None and stop.is_set()):
             time.sleep(0.5)
             tick += 1
             if vt.debug and tick % 6 == 0:
@@ -673,7 +679,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator) -> None:
                 if mic:
                     parts.append(f"микрофон {mic.peak_db:.0f} дБ" + ("" if mic.blocks else " (нет данных!)")
                                  + (f", x{mic.gain:.1f}" if mic.auto_gain else ""))
-                print("· уровни: " + ", ".join(parts), flush=True)
+                vt._on_debug("· уровни: " + ", ".join(parts))
     except KeyboardInterrupt:
         pass
     finally:
