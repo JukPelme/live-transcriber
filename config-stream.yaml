@@ -125,7 +125,8 @@ discord:
   local_discord_in: "Voicemeeter Aux Output"   # устройство записи с звуком Discord (Voicemeeter B2)
   local_mic_in: ""                             # твой микрофон, подстрока имени; пусто = микрофон по умолчанию Windows
   local_tts_out: "Voicemeeter Input"           # устройство вывода для озвучки → в Voicemeeter уходит на B1 = виртуальный микрофон
-  # Голосовой бот (python -m live_transcriber.discord_bot -c config-ja.yaml). Токен в переменной окружения
+  local_mic_gain: 0.0                          # усиление микрофона: 0 = авто, 1 = как есть, 3 = в три раза (см. config-discord.yaml)
+  # Голосовой бот (python -m live_transcriber.discord_bot -c config-discord.yaml). Токен в переменной окружения
   token_env: "DISCORD_BOT_TOKEN"   # бот pokahz, уже на сервере «перевод» с правами Connect+Speak
   channel_id: 0          # id голосового канала для автовхода, 0 = /join
   my_user_id: 0          # твой Discord user_id (ПКМ по себе → Копировать ID, нужен режим разработчика)
