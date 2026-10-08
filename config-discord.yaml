@@ -127,12 +127,12 @@ discord:
   # звук Discord и микрофон берутся с устройств Voicemeeter, озвучка идёт в виртуальный микрофон (см. DISCORD-LOCAL.md)
   mode: "local"
   local_discord_in: "Voicemeeter Aux Output"   # устройство записи с звуком Discord (Voicemeeter B2)
-  local_mic_in: ""                             # твой микрофон, подстрока имени; пусто = микрофон по умолчанию Windows
+  local_mic_in: "HyperX"                       # твой микрофон, подстрока имени; пусто = микрофон по умолчанию Windows
   local_tts_out: "Voicemeeter Input"           # устройство вывода для озвучки → в Voicemeeter уходит на B1 = виртуальный микрофон
   # Усиление микрофона перед распознаванием. 0 = авто (тянет тихий микрофон к рабочему уровню, но на
   # паузах разгоняется до x8 и whisper начинает выдумывать слова на шуме). 1 = как есть, 3 = в три раза.
   # Если в логе видишь «автоусиление» и мусорные фразы в тишине — ставь 3.0 и подними уровень записи в Windows
-  local_mic_gain: 0.0
+  local_mic_gain: 3.0
   # Голосовой бот (python -m live_transcriber.discord_bot -c config-discord.yaml). Токен в переменной окружения
   token_env: "DISCORD_BOT_TOKEN"   # бот pokahz, уже на сервере «перевод» с правами Connect+Speak
   channel_id: 0          # id голосового канала для автовхода, 0 = /join
