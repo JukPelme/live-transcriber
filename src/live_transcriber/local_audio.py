@@ -47,14 +47,42 @@ def list_audio_devices() -> list[dict]:
     return out
 
 
+# Одна и та же шина Voicemeeter называется по-разному в разных версиях драйвера VB-Audio:
+# старые пишут «Voicemeeter Aux Output», свежие — «Voicemeeter Out B2». Имя из конфига
+# не должно превращаться в квест, поэтому не нашли точное — пробуем известные синонимы.
+# Поймано у клиента 08.10: конфиг просил Aux Output, в системе были только Out B1/B2/B3
+_DEVICE_ALIASES = [
+    ("voicemeeter aux output", "voicemeeter out b2"),
+    ("voicemeeter vaio3 output", "voicemeeter out b3"),
+    ("voicemeeter output", "voicemeeter out b1"),
+    ("voicemeeter aux input", "voicemeeter in 2"),
+    ("voicemeeter input", "voicemeeter in 1"),
+]
+
+
+def _aliases(name: str) -> list[str]:
+    """Варианты написания имени устройства: само имя и его синонимы в других версиях драйвера."""
+    s = name.lower().strip()
+    out = [s]
+    for a, b in _DEVICE_ALIASES:
+        if a in s and b not in out:
+            out.append(b)
+        elif b in s and a not in out:
+            out.append(a)
+    return out
+
+
 def _find(devices: list[dict], substring: str, want: str) -> Optional[dict]:
     s = substring.lower().strip()
     cands = [d for d in devices if d[want] > 0 and not d["loopback"]]
     if not s:
         return None
-    for d in cands:
-        if s in d["name"].lower():
-            return d
+    # Сначала точное совпадение по подстроке, потом синонимы — чтобы явное имя из конфига
+    # всегда выигрывало у подстановки
+    for variant in _aliases(s):
+        for d in cands:
+            if variant in d["name"].lower():
+                return d
     return None
 
 

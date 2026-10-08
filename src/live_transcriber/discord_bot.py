@@ -343,8 +343,13 @@ class VoiceTranslator:
     # ------------------------------------------------------------ speak (шаг 2)
     def _speaker(self) -> None:
         """Играет озвучку в канал по очереди: следующая фраза ждёт, пока договорит предыдущая."""
-        import discord
         import io
+        # discord.py нужен только для игры В КАНАЛ. В локальном режиме (play_local) его может
+        # не быть вовсе, и безусловный импорт ронял весь поток озвучки: бот молчал, хотя синтез
+        # работал. Поймано у клиента 08.10 — ModuleNotFoundError: No module named 'discord'
+        discord = None
+        if self.play_local is None:
+            import discord  # noqa: F811
         while not self._stop.is_set():
             item = self._speak_q.get()
             if item is None:
