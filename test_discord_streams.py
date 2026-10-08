@@ -103,10 +103,34 @@ def main() -> int:
     print(f"{'OK  ' if ok else 'FAIL'} config-discord.yaml: turn_detection={cfg.vad.turn_detection}")
     bad += not ok
 
+    bad += check_turn_note(bot, cfg)
     bad += check_speaker_without_discord(bot)
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
+
+
+def check_turn_note(bot, cfg) -> int:
+    """В строке лога метрики Smart Turn показываем только тому потоку, где детектор есть.
+
+    Иначе у собеседника печаталось эхо последнего прогона на моей речи — одинаковые
+    «p=0.91 44мс» у каждой чужой реплики, как будто детектор режет и его тоже.
+    """
+    import types
+
+    vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+    vt._turn = types.SimpleNamespace(calls=7, last_prob=0.91, last_ms=44.0)
+    detector = object()
+    mine = types.SimpleNamespace(name="я", vad=types.SimpleNamespace(turn_detector=detector, turn_cuts=3))
+    peer = types.SimpleNamespace(name="собеседник", vad=types.SimpleNamespace(turn_detector=None, turn_cuts=0))
+
+    note_mine, note_peer = vt._turn_note(mine), vt._turn_note(peer)
+    ok_mine = "smart-turn" in note_mine and "досрочно 3" in note_mine
+    ok_peer = note_peer == ""
+    print(f"{'OK  ' if ok_mine else 'FAIL'} моя речь: метрики детектора в строке ({note_mine.strip(', ') or 'пусто'})")
+    print(f"{'OK  ' if ok_peer else 'FAIL'} собеседник: строка без smart-turn"
+          + ("" if ok_peer else f" — но напечаталось «{note_peer}»"))
+    return (not ok_mine) + (not ok_peer)
 
 
 def check_speaker_without_discord(bot) -> int:

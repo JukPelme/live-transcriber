@@ -322,6 +322,19 @@ class VoiceTranslator:
         if st and seg is not None:
             self._enqueue(st, seg)
 
+    def _turn_note(self, st: "_UserStream") -> str:
+        """Метрики Smart Turn — только для потока, у которого детектор реально есть.
+
+        last_prob/last_ms живут на общем детекторе, и в строке собеседника печаталось эхо
+        последнего прогона на МОЕЙ речи: одинаковые «p=0.91 44мс» у каждой чужой реплики.
+        Выглядело так, будто детектор режет и собеседника, хотя он его не трогает."""
+        if getattr(st.vad, "turn_detector", None) is None:
+            return ""
+        if self._turn is None or not self._turn.calls:
+            return ""
+        return (f", smart-turn p={self._turn.last_prob:.2f} {self._turn.last_ms:.0f}мс"
+                f" (досрочно {st.vad.turn_cuts})")
+
     def _enqueue(self, st: _UserStream, seg: SpeechSegment) -> None:
         # Почти тишина (щелчок, звук уведомления) → whisper галлюцинирует словами из подсказки («アンチ、アンチ»)
         a = np.asarray(seg.audio, dtype=np.float32)
@@ -333,11 +346,7 @@ class VoiceTranslator:
         if self.debug:
             # Видно, закрыл ли фразу детектор (и за сколько) или досидел таймер — иначе причину
             # «почему реплика ушла именно сейчас» в логе не разглядеть
-            turn = ""
-            if self._turn is not None and self._turn.calls:
-                turn = (f", smart-turn p={self._turn.last_prob:.2f} {self._turn.last_ms:.0f}мс"
-                        f" (досрочно {st.vad.turn_cuts})")
-            self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с{turn}")
+            self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с{self._turn_note(st)}")
         try:
             self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg))
         except queue.Full:
