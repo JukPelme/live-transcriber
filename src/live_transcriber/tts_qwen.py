@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,14 @@ class QwenCloneTTS:
         self._model = None
         self._prompt = None
         self._lock = threading.Lock()
+        # Диагностика скорости: синтез 8-12 с на фразу (замер клиента 19.09) — это не ценник модели,
+        # а симптом. Чаще всего причина в том, что считает CPU: pip install qwen-tts тянет torch
+        # как зависимость и может положить CPU-сборку поверх cu128. Храним факты, чтобы не гадать
+        self.env_note = ""
+        self.last_ms = 0.0
+        self.last_audio_s = 0.0
+        self.last_rtf = 0.0          # время синтеза / длительность звука; >1 = медленнее реального времени
+        self.last_wasted_s = 0.0     # сколько сгенерированной тишины срезали (модель не поставила конец фразы)
 
     def load(self) -> bool:
         p = Path(self.ref_audio)
@@ -65,6 +74,16 @@ class QwenCloneTTS:
             dev = self.device
             if dev == "auto":
                 dev = "cuda:0" if torch.cuda.is_available() else "cpu"
+            # Факты об окружении в лог: на CPU синтез медленнее реального времени, и это видно сразу,
+            # а не после двадцати минут догадок «почему бот молчит 10 секунд»
+            if torch.cuda.is_available():
+                self.env_note = (f"torch {torch.__version__}, CUDA {torch.version.cuda}, "
+                                 f"{torch.cuda.get_device_name(0)}")
+            else:
+                self.env_note = (f"torch {torch.__version__} БЕЗ CUDA (cuda={torch.version.cuda}) — "
+                                 f"синтез пойдёт на CPU и будет в разы медленнее. Переставь torch "
+                                 f"под свою карту: pip install --force-reinstall torch --index-url "
+                                 f"https://download.pytorch.org/whl/cu128")
             dtype = torch.bfloat16 if dev.startswith("cuda") else torch.float32
             self._model = Qwen3TTSModel.from_pretrained(self.model_name, device_map=dev, dtype=dtype)
             # ref_text есть → ICL-режим (точнее тембр и манера); нет → только вектор голоса
@@ -77,6 +96,15 @@ class QwenCloneTTS:
             self.last_error = f"Qwen3-TTS: {e}"
             return False
 
+    def stats_line(self) -> str:
+        """Строка для лога: где считаем и во что это обходится по времени."""
+        if not self.last_ms:
+            return self.env_note
+        extra = f", тишины срезано {self.last_wasted_s:.1f}с" if self.last_wasted_s > 0.3 else ""
+        verdict = " — МЕДЛЕННЕЕ реального времени" if self.last_rtf > 1.0 else ""
+        return (f"синтез {self.last_ms / 1000:.1f}с на {self.last_audio_s:.1f}с звука "
+                f"(RTF {self.last_rtf:.2f}{verdict}){extra}")
+
     def synth(self, text: str) -> bytes:
         text = text.strip()
         if not text or self._model is None:
@@ -85,18 +113,26 @@ class QwenCloneTTS:
         # (~3 минуты звука при 12 Гц) — поток озвучки «зависает». Японский ~5 знаков/с → секунд = len/4 + 3
         max_tokens = int(min(1200, 12 * (len(text) / 5 + 1.5)))
         try:
+            t0 = time.perf_counter()
             with self._lock:
                 wavs, sr = self._model.generate_voice_clone(
                     text=text, language=self.lang, voice_clone_prompt=self._prompt,
                     do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
                     max_new_tokens=max_tokens)
+            self.last_ms = (time.perf_counter() - t0) * 1000.0
             self.last_error = ""
             wav = np.asarray(wavs[0], dtype=np.float32).reshape(-1)
             # Срезаем хвостовую тишину: если модель не поставила конец фразы, дальше идёт пустота до потолка
             thr = max(1e-3, float(np.abs(wav).max()) * 0.02)
             idx = np.where(np.abs(wav) > thr)[0]
+            full_s = len(wav) / float(sr)
             if idx.size:
                 wav = wav[: min(len(wav), idx[-1] + int(0.25 * sr))]
+            self.last_audio_s = len(wav) / float(sr)
+            self.last_rtf = (self.last_ms / 1000.0 / self.last_audio_s) if self.last_audio_s else 0.0
+            # Если полезного звука заметно меньше сгенерированного, модель не поставила конец фразы
+            # и мы заплатили временем за тишину — это вторая возможная причина долгого синтеза
+            self.last_wasted_s = max(0.0, full_s - self.last_audio_s)
             return float_to_discord_pcm(wav, int(sr))
         except Exception as e:  # noqa: BLE001
             self.last_error = f"Qwen3-TTS: {e}"

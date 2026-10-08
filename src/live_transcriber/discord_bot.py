@@ -224,6 +224,9 @@ class VoiceTranslator:
                                         speed=d.tts_speed)
             if self._tts.load():
                 self._on_status(f"Озвучка: {d.tts_backend}, голос {self._tts.resolved_name}")
+                # На CPU синтез медленнее реального времени — пусть это видно сразу, а не «бот молчит»
+                if getattr(self._tts, "env_note", ""):
+                    self._on_status(f"  {self._tts.env_note}")
             else:
                 self._on_status(self._tts.last_error + " Без него японский будет только текстом.")
                 if d.tts_backend == "qwen":
@@ -348,7 +351,12 @@ class VoiceTranslator:
                     self._on_status(f"озвучка не удалась: {self._tts.last_error if self._tts else 'нет TTS'}")
                     continue
                 if self.debug:
-                    self._on_status(f"· синтез {time.perf_counter() - t0:.1f}с → {len(pcm) / (48000 * 4):.1f}с звука")
+                    audio_s = len(pcm) / (48000 * 4)
+                    dt = time.perf_counter() - t0
+                    rtf = f", RTF {dt / audio_s:.2f}" if audio_s else ""
+                    wasted = getattr(self._tts, "last_wasted_s", 0.0)
+                    waste = f", тишины срезано {wasted:.1f}с" if wasted > 0.3 else ""
+                    self._on_status(f"· синтез {dt:.1f}с → {audio_s:.1f}с звука{rtf}{waste}")
             else:
                 pcm = item
             if self.play_local is not None:
