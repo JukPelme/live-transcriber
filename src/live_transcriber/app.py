@@ -114,7 +114,9 @@ class App:
         s = self.settings
         configs = sorted(p.name for p in self.project_dir.glob("config*.yaml")) or ["config.yaml"]
         self.cb_config["values"] = configs
-        default_cfg = "config-stream.yaml" if "config-stream.yaml" in configs else configs[0]
+        # Личный config-my-stream.yaml (вне git) важнее пресета из репо — его правки переживают pull
+        default_cfg = next((c for c in configs if c.startswith("config-my-stream")),
+                           "config-stream.yaml" if "config-stream.yaml" in configs else configs[0])
         self.v_config.set(s.get("config", default_cfg))
         self.v_device.set(s.get("device", "(по умолчанию)"))
         self.v_model.set(s.get("model", "large-v3-turbo"))

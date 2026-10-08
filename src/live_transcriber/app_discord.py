@@ -99,7 +99,10 @@ class DiscordApp:
         s = self._load_settings()
         configs = sorted(p.name for p in self.dir.glob("config*.yaml"))
         self.cb_config["values"] = configs
-        want = s.get("config") or ("config-discord.yaml" if "config-discord.yaml" in configs else "")
+        # Личный config-my-discord.yaml (вне git) важнее пресета из репо — его правки переживают pull
+        preset = next((c for c in configs if c.startswith("config-my-discord")),
+                      "config-discord.yaml" if "config-discord.yaml" in configs else "")
+        want = s.get("config") or preset
         self.v_config.set(want or (configs[0] if configs else ""))
         self.v_whisper.set(s.get("whisper", "large-v3-turbo"))
         self.v_llm.set(s.get("llm_model", LLM_MODELS[0]))

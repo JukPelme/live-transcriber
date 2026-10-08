@@ -9,3 +9,6 @@ out/
 venv/
 env/
 profiles/*.json
+
+# Личные конфиги: правки под свой ПК, не уезжают в репо и не конфликтуют при pull
+config-my*.yaml

@@ -17,10 +17,18 @@ if "%1"=="devices" (
     pause
     exit /b 0
 )
+rem Voice clone runtime: faster-qwen3-tts (CUDA graphs) or vanilla qwen-tts. They conflict on
+rem transformers, so install the fast one only when NEITHER is present - never on top of the other.
+"%PY%" -c "import faster_qwen3_tts" 2>nul
+if not errorlevel 1 goto tts_ok
 "%PY%" -c "import qwen_tts" 2>nul
-if errorlevel 1 (
-    echo Installing voice clone deps qwen-tts...
-    "%PY%" -m pip install qwen-tts soundfile
-)
-"%PY%" -m live_transcriber.discord_bot -c config-discord.yaml --local --debug
+if not errorlevel 1 goto tts_ok
+echo Installing voice clone runtime faster-qwen3-tts...
+"%PY%" -m pip install faster-qwen3-tts soundfile
+:tts_ok
+rem Personal settings: config-my-discord.yaml is gitignored and wins over the repo preset
+set "CFG=config-discord.yaml"
+if exist "config-my-discord.yaml" set "CFG=config-my-discord.yaml"
+echo Config: %CFG%
+"%PY%" -m live_transcriber.discord_bot -c "%CFG%" --local --debug
 pause
