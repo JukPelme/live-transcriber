@@ -103,6 +103,7 @@ class InputCapture:
         self.gain = float(gain) if (gain > 0 and not auto_gain) else 1.0
         self._env = 0.0
         self.peak_db = -120.0
+        self._peak_win = -120.0
         self.blocks = 0
 
     def _apply_gain(self, x: np.ndarray) -> np.ndarray:
@@ -119,7 +120,18 @@ class InputCapture:
             x = np.clip(x * self.gain, -1.0, 1.0)
         p = float(np.abs(x).max()) if x.size else 0.0
         self.peak_db = 20 * np.log10(p) if p > 1e-6 else -120.0
+        self._peak_win = max(self._peak_win, self.peak_db)
         return x
+
+    def take_peak(self) -> float:
+        """Громче всего за время с прошлого вызова — и сброс.
+
+        Индикатор показывал пик последнего блока (30 мс) раз в три секунды и почти всегда
+        попадал в паузу: «микрофон −44 дБ» при нормальной речи. По такому числу нельзя было
+        понять, тихий ли вход, — а именно это ломает распознавание."""
+        out = self._peak_win
+        self._peak_win = -120.0
+        return out
 
     def start(self) -> None:
         devs = list_audio_devices()

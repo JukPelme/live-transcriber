@@ -55,6 +55,12 @@ def _boost_thread(thread) -> None:
         pass
 
 
+def _peak_db(audio: np.ndarray) -> float:
+    """Пик сегмента в дБ. Речь живого микрофона — от −20 до −6, ниже −25 whisper начинает гадать."""
+    peak = float(np.abs(audio).max()) if audio.size else 0.0
+    return 20 * float(np.log10(peak)) if peak > 1e-6 else -120.0
+
+
 def _boost_process() -> None:
     """Windows: таймер 1 мс (иначе sleep шагает по 15,6 мс и 20-мс кадры плывут) и приоритет процесса выше обычного."""
     if sys.platform != "win32":
@@ -172,6 +178,7 @@ class VoiceTranslator:
         self._turn = None
         self._warned_no_tr = False      # «перевода нет» говорим один раз, а не на каждой реплике
         self._warned_slow = False       # то же про медленный перевод
+        self._warned_quiet = False      # и про тихий микрофон
         self._transcriber = None
         self._translator = None
         self._output: Optional[SessionOutput] = None
@@ -451,9 +458,18 @@ class VoiceTranslator:
         hits0 = self._to_ja.cache_hits if self._to_ja else 0
         ja = self._to_ja.translate(res.text) if self._to_ja else ""
         self._warn_slow(time.perf_counter() - t1, "ru→ja")
+        peak_db = _peak_db(seg.audio)
         if self.debug:
             cached = " (из кэша)" if self._to_ja and self._to_ja.cache_hits > hits0 else ""
-            self._on_status(f"· whisper {t_asr:.1f}с, перевод {time.perf_counter() - t1:.1f}с{cached}")
+            self._on_status(f"· whisper {t_asr:.1f}с (пик {peak_db:.0f} дБ, уверенность {res.confidence:.2f}), "
+                            f"перевод {time.perf_counter() - t1:.1f}с{cached}")
+        # Тихий вход — главная причина подмены слов («купи слона» → «пишет слона»): модель
+        # угадывает по огрызкам. Ниже −25 дБ на самой фразе это уже слышно, говорим один раз
+        if peak_db < -25.0 and not self._warned_quiet:
+            self._warned_quiet = True
+            self._on_status(f"ВНИМАНИЕ: твоя речь приходит тихой (пик {peak_db:.0f} дБ, надо выше −25). "
+                            f"Whisper на таком подменяет слова. Подними уровень записи микрофона в Windows "
+                            f"(Параметры → Звук → Ввод → Уровни) или discord.local_mic_gain в конфиге")
         if not ja:
             self._on_status(f"[я] {res.text}\n        ru→ja не удался: {self._to_ja.last_error if self._to_ja else 'переводчик выключен'}")
             return
@@ -700,10 +716,11 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
             time.sleep(0.5)
             tick += 1
             if vt.debug and tick % 6 == 0:
-                # Индикатор уровней: видно, доходит ли звук вообще. Речь — от −30 дБ и выше, тишина ≈ −60…−120
-                parts = [f"Discord {peer.peak_db:.0f} дБ" + ("" if peer.blocks else " (нет данных!)")]
+                # Индикатор уровней: громче всего за эти 3 секунды, а не случайный блок.
+                # Речь должна давать −20…−6 дБ, тишина ≈ −60…−120. Ниже −25 на речи whisper гадает
+                parts = [f"Discord {peer.take_peak():.0f} дБ" + ("" if peer.blocks else " (нет данных!)")]
                 if mic:
-                    parts.append(f"микрофон {mic.peak_db:.0f} дБ" + ("" if mic.blocks else " (нет данных!)")
+                    parts.append(f"микрофон {mic.take_peak():.0f} дБ" + ("" if mic.blocks else " (нет данных!)")
                                  + (f", x{mic.gain:.1f}" if mic.auto_gain else ""))
                 vt._on_debug("· уровни: " + ", ".join(parts))
     except KeyboardInterrupt:
