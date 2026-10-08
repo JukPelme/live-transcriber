@@ -6,3 +6,5 @@ profiles/*.wav
 profiles/*.m4a
 profiles/*.mp3
 out/
+venv/
+env/
