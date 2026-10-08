@@ -17,7 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Optional
 
 LANG_NAMES = {"ja": "японского", "ru": "русский", "en": "английский", "ko": "корейского", "zh": "китайского"}
@@ -79,6 +79,13 @@ class LLMTranslator:
 
         self._history: deque[tuple[str, str]] = deque(maxlen=self.context_lines)
         self._lock = threading.Lock()
+        # Кэш коротких реплик: в войсе «иду», «отходим», «спасибо», «подожди» повторяются десятки раз
+        # за сессию, и каждый раз это секунда ожидания и запрос в сеть. Длинные фразы НЕ кэшируем —
+        # их перевод зависит от контекста разговора, повтор текста ещё не значит повтор смысла
+        self.cache_max_chars = 24
+        self.cache_max_items = 200
+        self._cache: "OrderedDict[str, str]" = OrderedDict()
+        self.cache_hits = 0
         # Свой системный промпт (ru→ja для озвучки в Discord) вместо стримового шаблона
         self._system = system_prompt.strip() or self._build_system()
         self.last_error: str = ""
@@ -125,6 +132,17 @@ class LLMTranslator:
         text = text.strip()
         if not text:
             return text
+        ckey = self._cache_key(text)
+        if ckey:
+            with self._lock:
+                hit = self._cache.get(ckey)
+                if hit is not None:
+                    self._cache.move_to_end(ckey)
+                    self.cache_hits += 1
+                    # В историю всё равно пишем: иначе контекст порвётся на каждом повторе
+                    self._history.append((text, hit))
+            if hit is not None:
+                return hit
         messages = [{"role": "system", "content": self._system}]
         with self._lock:
             hist = list(self._history)
@@ -166,7 +184,19 @@ class LLMTranslator:
         if out:
             with self._lock:
                 self._history.append((text, out))
+                if ckey:
+                    self._cache[ckey] = out
+                    while len(self._cache) > self.cache_max_items:
+                        self._cache.popitem(last=False)
         return out
+
+    def _cache_key(self, text: str) -> str:
+        """Ключ кэша для короткой реплики или пустая строка, если кэшировать нельзя.
+        Нормализуем регистр и пунктуацию: «Отходим!», «отходим…» и «Отходим» — одна реплика."""
+        if self.cache_max_chars <= 0 or len(text) > self.cache_max_chars:
+            return ""
+        key = re.sub(r"[\s]+", " ", re.sub(r"[.,!?…。、！？\-–—\"'«»]", "", text.lower())).strip()
+        return key if len(key) >= 2 else ""
 
     def _request(self, messages: list, max_tokens: int) -> Optional[str]:
         """Один запрос. None = ошибка сети/HTTP (last_error заполнен), "" = пустой ответ."""

@@ -157,6 +157,7 @@ class Pipeline:
                 temperature=cfg.translation.llm_temperature,
                 timeout_s=cfg.translation.llm_timeout_s,
             )
+            self._translator.cache_max_chars = cfg.translation.cache_max_chars
             self._translator.load()
             if self._translator.last_error:
                 self._print_status(f"ВНИМАНИЕ: {self._translator.last_error}")

@@ -88,6 +88,9 @@ class TranslationConfig:
     num_beams: int = 2
     # Подмены ДО перевода (nllb) / словарь в промпте (llm). {"わらび": "Вараби"}
     glossary: dict = field(default_factory=dict)
+    # Кэш коротких реплик (≤ N символов): повтор отдаётся мгновенно и бесплатно. 0 = выключить.
+    # Длинные фразы не кэшируются — их смысл зависит от контекста разговора
+    cache_max_chars: int = 24
     # --- backend: llm
     llm_base_url: str = "http://localhost:1234/v1"
     llm_model: str = ""              # пусто = первая модель, которую отдаёт сервер

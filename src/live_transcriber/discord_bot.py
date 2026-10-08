@@ -193,6 +193,7 @@ class VoiceTranslator:
                                              names=cfg.transcription.initial_prompt,
                                              context_lines=t.llm_context_lines,
                                              temperature=t.llm_temperature, timeout_s=t.llm_timeout_s)
+            self._translator.cache_max_chars = t.cache_max_chars
             self._translator.load()
             self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
                             + (f" — {self._translator.last_error}" if self._translator.last_error else ""))
@@ -207,6 +208,8 @@ class VoiceTranslator:
                                         context_lines=4, temperature=0.3, timeout_s=15.0,
                                         system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain))
             self._to_ja.join_lines = True
+            # «иду», «отходим», «спасибо» в войсе повторяются постоянно — повтор отдаём мгновенно
+            self._to_ja.cache_max_chars = cfg.translation.cache_max_chars
             if not self._to_ja.api_key:
                 self._on_status(f"нет ключа {d.to_ja_api_key_env} в переменных окружения — перевод ru→ja работать не будет")
             self._to_ja.load()
@@ -399,9 +402,11 @@ class VoiceTranslator:
                 self._on_status(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
         t1 = time.perf_counter()
+        hits0 = self._to_ja.cache_hits if self._to_ja else 0
         ja = self._to_ja.translate(res.text) if self._to_ja else ""
         if self.debug:
-            self._on_status(f"· whisper {t_asr:.1f}с, перевод {time.perf_counter() - t1:.1f}с")
+            cached = " (из кэша)" if self._to_ja and self._to_ja.cache_hits > hits0 else ""
+            self._on_status(f"· whisper {t_asr:.1f}с, перевод {time.perf_counter() - t1:.1f}с{cached}")
         if not ja:
             self._on_status(f"[я] {res.text}\n        ru→ja не удался: {self._to_ja.last_error if self._to_ja else 'переводчик выключен'}")
             return
