@@ -2,3 +2,7 @@
 __pycache__/
 sessions/
 *.pyc
+profiles/*.wav
+profiles/*.m4a
+profiles/*.mp3
+out/
