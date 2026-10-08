@@ -171,6 +171,7 @@ class VoiceTranslator:
         # на чтение, а держать по копии на человека незачем)
         self._turn = None
         self._warned_no_tr = False      # «перевода нет» говорим один раз, а не на каждой реплике
+        self._warned_slow = False       # то же про медленный перевод
         self._transcriber = None
         self._translator = None
         self._output: Optional[SessionOutput] = None
@@ -209,7 +210,9 @@ class VoiceTranslator:
                             + (f" — {self._translator.last_error}" if self._translator.last_error else ""))
         d = cfg.discord
         if d.speak:
-            if not d.my_user_id:
+            # В локальном режиме своя речь приходит с отдельного устройства (LOCAL_ME_ID),
+            # и Discord ID не нужен. Предупреждение имеет смысл только для режима с ботом
+            if not d.my_user_id and d.mode != "local":
                 self._on_status("speak: true, но my_user_id = 0 — впиши свой Discord ID в config, иначе бот не знает, чью речь озвучивать")
             from .llm_translator import LLMTranslator
             from .tts_voicevox import VoicevoxTTS
@@ -345,6 +348,17 @@ class VoiceTranslator:
                 self._on_status(f"ошибка обработки: {e}")
 
     # ------------------------------------------------------------ speak (шаг 2)
+    def _warn_slow(self, dt: float, who: str) -> None:
+        """Перевод дольше трёх секунд в живом разговоре не лечится терпением — говорим причину сразу.
+        Чаще всего это модель с обязательными размышлениями: она сначала «думает», потом отвечает,
+        и один ответ занимает больше десяти секунд (поймано у клиента 08.10 на gemini-3.8-flash)."""
+        if dt < 3.0 or self._warned_slow:
+            return
+        self._warned_slow = True
+        self._on_status(f"ВНИМАНИЕ: перевод {who} занял {dt:.0f} с. Для живого разговора это много. "
+                        f"Попробуй модель google/gemini-3.5-flash-lite (в окне поле «перевод») "
+                        f"или прогони bench_translate.py и выбери самую быструю у себя")
+
     def _speaker(self) -> None:
         """Играет озвучку в канал по очереди: следующая фраза ждёт, пока договорит предыдущая."""
         import io
@@ -427,6 +441,7 @@ class VoiceTranslator:
         t1 = time.perf_counter()
         hits0 = self._to_ja.cache_hits if self._to_ja else 0
         ja = self._to_ja.translate(res.text) if self._to_ja else ""
+        self._warn_slow(time.perf_counter() - t1, "ru→ja")
         if self.debug:
             cached = " (из кэша)" if self._to_ja and self._to_ja.cache_hits > hits0 else ""
             self._on_status(f"· whisper {t_asr:.1f}с, перевод {time.perf_counter() - t1:.1f}с{cached}")
@@ -468,7 +483,9 @@ class VoiceTranslator:
             return
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
+            t_tr = time.perf_counter()
             tr = self._translator.translate(res.text)
+            self._warn_slow(time.perf_counter() - t_tr, "субтитров")
             # Без перевода реплика собеседника выглядит просто японской строкой, и это легко
             # принять за норму: ровно так клиент 08.10 полчаса смотрел на оригинал, не зная, что
             # переводчик стучится в незапущенный LM Studio. Говорим вслух, но один раз
