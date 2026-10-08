@@ -18,6 +18,16 @@ vad:
   soft_cut_s: 4.5
   soft_cut_prob: 0.7
   max_speech_s: 10.0
+  # --- Smart Turn v3.2: конец фразы по смыслу, а не по длине паузы.
+  # На паузе turn_check_silence_s модель слушает последние 8с и решает, закончена ли фраза.
+  # «Да» — реплика уходит в перевод сразу, «нет» — досиживаем silence_s / my_silence_s как раньше.
+  # Экономит ~0.5с на каждой фразе (0.8 → 0.26 в локальном режиме). Японский 96.2%, русский 93.5%.
+  # Первый запуск качает 8 МБ в кэш (%LOCALAPPDATA%\live-transcriber). Выключить: turn_detection: false
+  turn_detection: true
+  turn_threshold: 0.6        # 0.5 = чаще режет досрочно, 0.7 = осторожнее (вероятности поляризованы: ~0.9 / ~0.15)
+  turn_check_silence_s: 0.25
+  turn_budget_ms: 120        # если на твоём железе инференс медленнее — детектор сам отключится и скажет
+  turn_provider: "auto"      # auto | cpu | cuda (cuda требует onnxruntime-gpu, берёт fp32-версию 32 МБ)
 
 transcription:
   # Движок: "whisper" | "qwen3-asr" (Qwen3-ASR-1.7B: на японском ~25% меньше ошибок, чем turbo; pip install qwen-asr)

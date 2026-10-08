@@ -26,6 +26,14 @@ class VADConfig:
     soft_cut_s: float = 5.0
     soft_cut_prob: float = 0.7
     max_speech_s: float = 15.0
+    # Smart Turn v3: конец фразы по смыслу, а не по длине паузы (см. turn_detector.py).
+    # Спрашиваем на паузе turn_check_silence_s и закрываем реплику, не дожидаясь silence_s
+    turn_detection: bool = False
+    turn_model: str = ""              # пусто = скачать smart-turn-v3.2 в кэш при первом запуске
+    turn_threshold: float = 0.6       # вероятности поляризованы (~0.9 против ~0.15), 0.6 = консервативно
+    turn_check_silence_s: float = 0.25
+    turn_budget_ms: float = 120.0     # медленнее — детектор не оправдывает себя, выключаем. 0 = не проверять
+    turn_provider: str = "auto"       # auto | cpu | cuda (cuda требует onnxruntime-gpu)
 
 
 @dataclass

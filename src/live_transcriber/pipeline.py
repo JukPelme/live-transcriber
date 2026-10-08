@@ -121,6 +121,8 @@ class Pipeline:
 
         # 2. Загрузка моделей
         self._print_status("Загрузка Silero VAD...")
+        from .turn_detector import make_turn_detector
+        self._turn = make_turn_detector(cfg.vad, log=self._print_status)
         self._vad = SileroVAD(
             threshold=cfg.vad.threshold,
             min_speech_s=cfg.vad.min_speech_s,
@@ -129,6 +131,8 @@ class Pipeline:
             soft_cut_prob=cfg.vad.soft_cut_prob,
             max_speech_s=cfg.vad.max_speech_s,
             sample_rate=cfg.audio.sample_rate,
+            turn_detector=self._turn,
+            turn_check_silence_s=cfg.vad.turn_check_silence_s,
         )
 
         self._print_status(f"Загрузка ASR: {cfg.transcription.qwen_model if cfg.transcription.backend == 'qwen3-asr' else cfg.transcription.model}...")

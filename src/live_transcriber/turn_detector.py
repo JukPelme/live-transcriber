@@ -205,3 +205,13 @@ class SmartTurn:
             return f"Smart Turn: {self.note or 'не использовался'}"
         return (f"Smart Turn: {self.cuts}/{self.calls} фраз закрыто досрочно, "
                 f"последняя p={self.last_prob:.2f}, {self.last_ms:.0f} мс")
+
+
+def make_turn_detector(vad_cfg, log: Optional[Callable[[str], None]] = None) -> Optional["SmartTurn"]:
+    """Создаёт детектор по конфигу vad. None = работаем по таймеру (выключен в конфиге,
+    нет пакетов, не скачался или не уложился в бюджет). Любая причина уже в логе."""
+    if not getattr(vad_cfg, "turn_detection", False):
+        return None
+    det = SmartTurn(model_path=vad_cfg.turn_model, threshold=vad_cfg.turn_threshold,
+                    provider=vad_cfg.turn_provider, budget_ms=vad_cfg.turn_budget_ms, log=log)
+    return det if det.load() else None

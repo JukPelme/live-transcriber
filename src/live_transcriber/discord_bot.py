@@ -93,9 +93,11 @@ class UserJob:
 class _UserStream:
     """Буфер + свой VAD на одного участника."""
 
-    def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str):
+    def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str, turn_detector=None):
         self.user_id, self.name, self.lang = user_id, name, lang
-        # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…»
+        # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…».
+        # Со Smart Turn этот запас перестаёт стоить задержки: детектор закрывает фразу раньше,
+        # как только она звучит законченной, а таймер остаётся только страховкой
         mine = user_id == LOCAL_ME_ID or (bool(cfg.discord.my_user_id) and user_id == cfg.discord.my_user_id)
         silence_s = max(cfg.vad.silence_s, cfg.discord.my_silence_s) if mine else cfg.vad.silence_s
         min_speech_s = max(cfg.vad.min_speech_s, 0.5) if mine else cfg.vad.min_speech_s
@@ -103,7 +105,8 @@ class _UserStream:
         self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=min_speech_s,
                              silence_s=silence_s, soft_cut_s=cfg.vad.soft_cut_s,
                              soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
-                             sample_rate=TARGET_SR)
+                             sample_rate=TARGET_SR, turn_detector=turn_detector,
+                             turn_check_silence_s=cfg.vad.turn_check_silence_s)
         self._buf = np.zeros(0, dtype=np.float32)
         self.last_audio = time.time()
 
@@ -155,6 +158,9 @@ class VoiceTranslator:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.streams: dict[int, _UserStream] = {}
+        # Детектор конца фразы — один на процесс, общий для всех участников (ONNX-сессия потокобезопасна
+        # на чтение, а держать по копии на человека незачем)
+        self._turn = None
         self._transcriber = None
         self._translator = None
         self._output: Optional[SessionOutput] = None
@@ -173,6 +179,8 @@ class VoiceTranslator:
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
         cfg = self.cfg
+        from .turn_detector import make_turn_detector
+        self._turn = make_turn_detector(cfg.vad, log=self._on_status)
         self._on_status(f"Загрузка ASR: {cfg.transcription.model}...")
         self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
@@ -267,7 +275,8 @@ class VoiceTranslator:
             with self._lock:
                 st = self.streams.get(user_id)
                 if st is None:
-                    st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id))
+                    st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id),
+                                     turn_detector=self._turn)
                     self.streams[user_id] = st
                     self._on_status(f"Слушаю {name} ({st.lang})")
                 segs = st.feed_f32(f32) if f32 is not None else st.feed(pcm)
@@ -296,7 +305,13 @@ class VoiceTranslator:
                 self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с — тишина ({rms_db:.0f} дБ), пропуск")
             return
         if self.debug:
-            self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с")
+            # Видно, закрыл ли фразу детектор (и за сколько) или досидел таймер — иначе причину
+            # «почему реплика ушла именно сейчас» в логе не разглядеть
+            turn = ""
+            if self._turn is not None and self._turn.calls:
+                turn = (f", smart-turn p={self._turn.last_prob:.2f} {self._turn.last_ms:.0f}мс"
+                        f" (досрочно {st.vad.turn_cuts})")
+            self._on_status(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с{turn}")
         try:
             self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg))
         except queue.Full:
