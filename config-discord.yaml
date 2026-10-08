@@ -73,10 +73,11 @@ translation:
   backend: "llm"
   # Облако, как и для ru→ja: держать LM Studio запущенным не нужно. Хочешь локально —
   # поставь http://localhost:1234/v1, llm_model пустым и подними сервер в LM Studio.
-  # Быстрее и дешевле: google/gemini-3.5-flash-lite (замер: 0.70с против 1.50с), качество проверь сам
+  # Стоит flash-lite: замер 0.70с против 1.50с у gemini-3.8-flash, в живом разговоре это слышно.
+  # Если японский поплывёт по качеству — вернуть google/gemini-3.8-flash и мириться с задержкой
   llm_base_url: "https://openrouter.ai/api/v1"
   llm_api_key_env: "OPENROUTER_API_KEY"
-  llm_model: "google/gemini-3.8-flash"
+  llm_model: "google/gemini-3.5-flash-lite"
   llm_context_lines: 6
   llm_temperature: 0.2
   llm_timeout_s: 20.0
@@ -145,7 +146,7 @@ discord:
   speak: true
   my_silence_s: 0.8      # пауза, после которой твоя фраза считается законченной; больше = целые фразы
   to_ja_base_url: "https://openrouter.ai/api/v1"
-  to_ja_model: "google/gemini-3.8-flash"
+  to_ja_model: "google/gemini-3.5-flash-lite"
   to_ja_api_key_env: "OPENROUTER_API_KEY"
   to_ja_domain: "Голосовой чат в игре Deadlock, собеседница — японская стримерша Вараби (わらび)."
   # Озвучка: "voicevox" (готовый голос, нужен VOICEVOX) или "qwen" (клон твоего голоса, ~2-3 ГБ VRAM, первый запуск качает 1.5 ГБ)
