@@ -167,6 +167,7 @@ class VoiceTranslator:
         # Детектор конца фразы — один на процесс, общий для всех участников (ONNX-сессия потокобезопасна
         # на чтение, а держать по копии на человека незачем)
         self._turn = None
+        self._warned_no_tr = False      # «перевода нет» говорим один раз, а не на каждой реплике
         self._transcriber = None
         self._translator = None
         self._output: Optional[SessionOutput] = None
@@ -465,6 +466,13 @@ class VoiceTranslator:
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
             tr = self._translator.translate(res.text)
+            # Без перевода реплика собеседника выглядит просто японской строкой, и это легко
+            # принять за норму: ровно так клиент 08.10 полчаса смотрел на оригинал, не зная, что
+            # переводчик стучится в незапущенный LM Studio. Говорим вслух, но один раз
+            if not tr and not self._warned_no_tr:
+                self._warned_no_tr = True
+                why = self._translator.last_error or "ответ пустой"
+                self._on_status(f"ПЕРЕВОДА НЕТ, показываю оригинал. Причина: {why}")
         entry = SpeakerSegment(text=res.text, speaker=job.name, start_time=res.start_time,
                                end_time=res.end_time, language=res.language, confidence=res.confidence,
                                translation=tr, source="Discord")

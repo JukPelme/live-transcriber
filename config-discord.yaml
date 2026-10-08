@@ -69,17 +69,19 @@ output:
 
 translation:
   enabled: true
-  # "llm" — LLM с контекстом прошлых реплик через LM Studio (localhost:1234). Качество на голову выше NLLB.
-  # "nllb" — локальная NMT без контекста, запасной вариант, если LM Studio не запущен.
+  # "llm" — LLM с контекстом прошлых реплик. "nllb" — локальная NMT без контекста, запасной вариант
   backend: "llm"
-  llm_base_url: "http://localhost:1234/v1"
-  # Пусто = первая модель, которую отдаёт LM Studio. Иначе точный id, как в LM Studio (Developer → API)
-  llm_model: ""
+  # Облако, как и для ru→ja: держать LM Studio запущенным не нужно. Хочешь локально —
+  # поставь http://localhost:1234/v1, llm_model пустым и подними сервер в LM Studio.
+  # Быстрее и дешевле: google/gemini-3.5-flash-lite (замер: 0.70с против 1.50с), качество проверь сам
+  llm_base_url: "https://openrouter.ai/api/v1"
+  llm_api_key_env: "OPENROUTER_API_KEY"
+  llm_model: "google/gemini-3.8-flash"
   llm_context_lines: 6
   llm_temperature: 0.2
   llm_timeout_s: 20.0
   # Описание стрима для промпта: кто говорит (пол!), о чём, игра. Сильно влияет на род глаголов и имена.
-  domain: "Японская стримерша (девушка) болтает с чатом. Под стрим уточняй в приложении: поле «Контекст стрима»."
+  domain: "Голосовой чат в игре Deadlock: японка Вараби (девушка) играет вместе с русским другом. Разговорная речь, игровой сленг."
   # NLLB (backend: nllb)
   model: "facebook/nllb-200-distilled-1.3B"
   src_lang: "ja"
@@ -88,10 +90,11 @@ translation:
   compute_type: "float16"
   num_beams: 2
   # Словарь: для llm идёт в промпт, для nllb подменяется в тексте до перевода
+  # Подстановки ДО перевода: имена и игровые термины, которые модель иначе коверкает
   glossary:
-    "配信": "стрим"
-    "アンチ": "хейтеры"
-    "クロヱ": "Хлоя"
+    "わらび": "Вараби"
+    "ワラビ": "Вараби"
+    "ボス": "Босс"
 
 overlay:
   enabled: true
