@@ -18,6 +18,41 @@ OUT_SR = 48000
 LANG = {"ja": "Japanese", "ru": "Russian", "en": "English", "ko": "Korean", "zh": "Chinese"}
 
 
+def patch_mimi_rope() -> str:
+    """Вернуть MimiConfig.rope_theta, которого больше нет в transformers 5.x.
+
+    Транскодер 12 Гц у Qwen3-TTS построен на Mimi из transformers. В 4.57.3 у `MimiConfig`
+    было поле `rope_theta`, в 5.x его сложили внутрь `rope_parameters`. Слой совместимости
+    в qwen-tts-hf читает старое имя напрямую, поэтому загрузка падает с
+    «'MimiConfig' object has no attribute 'rope_theta'» (поймано у клиента 08.10 на 5.19.0).
+
+    Возвращаем поле как свойство поверх нового места. Значение то же самое (10000.0 по умолчанию
+    и в 4.57.3, и в rope_parameters 5.x), присваивание тоже работает — пишем обратно в словарь.
+    """
+    try:
+        from transformers import MimiConfig
+    except ImportError:
+        return ""
+    if hasattr(MimiConfig, "rope_theta"):
+        return ""
+
+    def _get(self):
+        rp = getattr(self, "rope_parameters", None) or {}
+        if isinstance(rp, dict):
+            return float(rp.get("rope_theta", 10000.0))
+        return float(getattr(rp, "rope_theta", 10000.0))
+
+    def _set(self, value):
+        rp = getattr(self, "rope_parameters", None)
+        if isinstance(rp, dict):
+            rp["rope_theta"] = float(value)
+        else:
+            self.rope_parameters = {"rope_type": "default", "rope_theta": float(value)}
+
+    MimiConfig.rope_theta = property(_get, _set)
+    return "MimiConfig.rope_theta восстановлен под transformers 5.x"
+
+
 def float_to_discord_pcm(x: np.ndarray, sr: int, out_sr: int = OUT_SR) -> bytes:
     x = np.asarray(x, dtype=np.float32).reshape(-1)
     if sr != out_sr and x.size:
@@ -102,6 +137,9 @@ class QwenCloneTTS:
                                  f"под свою карту: pip install --force-reinstall torch --index-url "
                                  f"https://download.pytorch.org/whl/cu128")
             dtype = torch.bfloat16 if dev.startswith("cuda") else torch.float32
+            fix = patch_mimi_rope()
+            if fix:
+                self.env_note += f" | {fix}"
             if Faster is not None:
                 self.engine = "faster"
                 # У faster параметр зовётся device (не device_map), как в его README
