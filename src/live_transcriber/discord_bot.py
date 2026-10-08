@@ -451,6 +451,11 @@ class VoiceTranslator:
         saved_prompt = getattr(tr, "initial_prompt", None)
         if saved_prompt is not None:
             tr.initial_prompt = None
+        # Короткие реплики модель угадывает хуже длинных, а именно они уходят в синтез — ищем шире
+        saved_beam = getattr(tr, "beam_size", None)
+        want_beam = self.cfg.discord.mine_beam_size
+        if saved_beam is not None and want_beam:
+            tr.beam_size = want_beam
         t0 = time.perf_counter()
         try:
             res = tr.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
@@ -458,6 +463,8 @@ class VoiceTranslator:
         finally:
             if saved_prompt is not None:
                 tr.initial_prompt = saved_prompt
+            if saved_beam is not None and want_beam:
+                tr.beam_size = saved_beam
         t_asr = time.perf_counter() - t0
         if res is None or not res.text.strip():
             if self.debug:

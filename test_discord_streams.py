@@ -104,10 +104,51 @@ def main() -> int:
     bad += not ok
 
     bad += check_turn_note(bot, cfg)
+    bad += check_mine_beam(bot, cfg)
     bad += check_speaker_without_discord(bot)
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
+
+
+def check_mine_beam(bot, cfg) -> int:
+    """На своей речи whisper ищет шире (mine_beam_size), на чужой — как раньше.
+
+    Длинные фразы Дима слышал верно при той же громкости, а «купи слона» превращалось
+    в «пишет слона»: коротким репликам не хватает контекста. Моя речь уходит в синтез,
+    поэтому здесь платим ~0.1 с за ширину поиска — но ТОЛЬКО здесь, и значение возвращаем.
+    """
+    import types
+
+    seen = {}
+
+    class FakeTranscriber:
+        language = "ja"
+        beam_size = 3
+        initial_prompt = "わらび、デッドロック。"
+
+        def transcribe(self, **kw):
+            seen["beam"] = self.beam_size
+            seen["prompt"] = self.initial_prompt
+            seen["lang"] = self.language
+            return None            # дальше _process_mine выходит сам, этого хватает
+
+    vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+    vt.cfg = cfg
+    vt._transcriber = FakeTranscriber()
+    vt.debug = False
+    vt._on_debug = lambda *a: None
+    vt._on_status = lambda *a: None
+    seg = types.SimpleNamespace(audio=np.zeros(1600, dtype=np.float32), start_time=0.0, end_time=1.0)
+    vt._process_mine(types.SimpleNamespace(segment=seg, lang="ru", name="я", user_id=bot.LOCAL_ME_ID))
+
+    ok_wide = seen.get("beam") == cfg.discord.mine_beam_size
+    ok_back = vt._transcriber.beam_size == 3
+    ok_prompt = seen.get("prompt") is None and seen.get("lang") == "ru"
+    print(f"{'OK  ' if ok_wide else 'FAIL'} своя речь: beam={seen.get('beam')} (ждём {cfg.discord.mine_beam_size})")
+    print(f"{'OK  ' if ok_back else 'FAIL'} после фразы beam вернулся к {vt._transcriber.beam_size} (ждём 3)")
+    print(f"{'OK  ' if ok_prompt else 'FAIL'} японская подсказка снята, язык ru")
+    return (not ok_wide) + (not ok_back) + (not ok_prompt)
 
 
 def check_turn_note(bot, cfg) -> int:
