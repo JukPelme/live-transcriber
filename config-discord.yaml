@@ -137,6 +137,15 @@ discord:
   # Короткие реплики («купи слона») whisper угадывает хуже длинных — на СВОЕЙ речи ищем шире.
   # Стоит ~0.1с на фразу; 0 = как у собеседника (transcription.beam_size)
   mine_beam_size: 5
+  # Различать собеседников в общем потоке Discord: реплики подписываются «собеседник:1», «собеседник:2».
+  # Нужно, когда в канале ДВОЕ и больше: Voicemeeter отдаёт их одним миксом, имён там нет.
+  # Модель Nemotron-3 (ONNX ~190 МБ) качается при первом запуске. ТРЕБУЕТ onnxruntime-gpu:
+  # на процессоре один вызов больше секунды, разговор поедет. Не включилась — перевод работает
+  # как раньше, просто без номеров голосов
+  peer_diarization: false
+  peer_diar_variant: "auto"     # auto (fp16 на CUDA, иначе int8) | fp16 | int8 | fp32
+  peer_diar_provider: "auto"    # auto | cuda | cpu
+  peer_diar_threshold: 0.5      # ниже — чаще видит второй голос, но и чаще путает
   # Голосовой бот (python -m live_transcriber.discord_bot -c config-discord.yaml). Токен в переменной окружения
   token_env: "DISCORD_BOT_TOKEN"   # бот pokahz, уже на сервере «перевод» с правами Connect+Speak
   channel_id: 0          # id голосового канала для автовхода, 0 = /join

@@ -193,12 +193,26 @@ class VoiceTranslator:
         self.get_vc = lambda: None
         # Локальный режим: вместо канала Discord озвучка играет в устройство (виртуальный микрофон)
         self.play_local: Optional[callable] = None
+        # Различение голосов собеседников в общем потоке (локальный режим). None = выключено
+        self._diar = None
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
         cfg = self.cfg
         from .turn_detector import make_turn_detector
         self._turn = make_turn_detector(cfg.vad, log=self._on_status)
+        if cfg.discord.peer_diarization:
+            from .diarizer_nemotron import NemotronDiarizer
+            d = cfg.discord
+            diar = NemotronDiarizer(variant=d.peer_diar_variant, provider=d.peer_diar_provider,
+                                    threshold=d.peer_diar_threshold, log=self._on_status)
+            try:
+                diar.load()
+                self._diar = diar
+            except Exception as e:  # noqa: BLE001
+                # Нет onnxruntime-gpu, нет сети на скачивание модели — не повод ронять перевод
+                self._on_status(f"различение голосов не включилось ({type(e).__name__}: {e}), "
+                                f"реплики будут без номера голоса")
         self._on_status(f"Загрузка ASR: {cfg.transcription.model}...")
         self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
@@ -321,6 +335,27 @@ class VoiceTranslator:
             seg = st.flush() if st else None
         if st and seg is not None:
             self._enqueue(st, seg)
+
+    def _label_speaker(self, job: UserJob) -> str:
+        """Подпись реплики: «собеседник» или «собеседник:1», если включено различение голосов.
+
+        Нужно только локальному режиму: там Voicemeeter отдаёт всех собеседников ОДНИМ потоком,
+        и без этого две японские реплики подряд выглядят как речь одного человека. В режиме бота
+        Discord даёт поток на участника — там имя известно и модель не нужна.
+        """
+        if self._diar is None or job.user_id != LOCAL_PEER_ID:
+            return job.name
+        try:
+            order, _ = self._diar.speakers(job.segment.audio)
+        except Exception as e:  # noqa: BLE001
+            self._diar = None            # один раз отвалилась — дальше работаем без меток
+            self._on_status(f"различение голосов выключено: {type(e).__name__}: {e}")
+            return job.name
+        if not order:
+            return job.name
+        if self.debug:
+            self._on_debug(f"· голос {order[0] + 1} ({self._diar.last_ms:.0f} мс)")
+        return f"{job.name}:{order[0] + 1}"
 
     def _turn_note(self, st: "_UserStream") -> str:
         """Метрики Smart Turn — только для потока, у которого детектор реально есть.
@@ -515,12 +550,13 @@ class VoiceTranslator:
                     self._on_status("своя речь пропущена: в config discord.speak = false (и translate_me = false)")
                 return
         seg = job.segment
+        name = self._label_speaker(job)
         self._transcriber.language = job.lang
         res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
                                            start_time=seg.start_time, end_time=seg.end_time)
         if res is None:
             if self.debug:
-                self._on_debug(f"· whisper: пусто ({job.name}, {seg.end_time - seg.start_time:.1f}с)")
+                self._on_debug(f"· whisper: пусто ({name}, {seg.end_time - seg.start_time:.1f}с)")
             return
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
@@ -534,18 +570,18 @@ class VoiceTranslator:
                 self._warned_no_tr = True
                 why = self._translator.last_error or "ответ пустой"
                 self._on_status(f"ПЕРЕВОДА НЕТ, показываю оригинал. Причина: {why}")
-        entry = SpeakerSegment(text=res.text, speaker=job.name, start_time=res.start_time,
+        entry = SpeakerSegment(text=res.text, speaker=name, start_time=res.start_time,
                                end_time=res.end_time, language=res.language, confidence=res.confidence,
                                translation=tr, source="Discord")
         if self._output:
             self._output.add_segment(entry)
-        line = f"[{job.name}] {tr or res.text}"
+        line = f"[{name}] {tr or res.text}"
         if self._on_line:
             self._on_line(entry)
         else:
             print(line + (f"\n        {res.text}" if tr else ""), flush=True)
         if self._overlay is not None and self._overlay.alive:
-            self._overlay.push(f"{job.name}: {tr or res.text}", res.text if tr else "")
+            self._overlay.push(f"{name}: {tr or res.text}", res.text if tr else "")
 
 
 # ------------------------------------------------------------------ discord

@@ -152,6 +152,13 @@ class DiscordConfig:
     # громкости слышит верно. Моя речь уходит в синтез, ошибка слышна собеседнику: тут не жалеем
     # ~0.1 с. 0 = как в transcription.beam_size
     mine_beam_size: int = 5
+    # --- Различение голосов собеседников (только локальный режим: Voicemeeter отдаёт всех одним
+    # потоком). Nemotron-3-Diarization, ONNX ~115-190 МБ качается при первом запуске.
+    # На CPU один вызов идёт больше секунды — включать только при onnxruntime-gpu
+    peer_diarization: bool = False
+    peer_diar_variant: str = "auto"    # auto | fp16 (CUDA) | int8 | fp32
+    peer_diar_provider: str = "auto"   # auto | cuda | cpu
+    peer_diar_threshold: float = 0.5   # ниже — чаще находит второй голос, но и чаще путает
     token_env: str = "DISCORD_BOT_TOKEN"
     # Автовход в канал при старте (id голосового канала). 0 = ждать /join
     channel_id: int = 0
