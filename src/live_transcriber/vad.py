@@ -27,12 +27,17 @@ class SileroVAD:
     2. Мягкая разрезка: сегмент > soft_cut_s и prob упал ниже soft_cut_prob
        (микропауза между предложениями — режем между словами, не посередине)
     3. Жёсткий fallback: max_speech_s — принудительно, если нет пауз вообще
+    4. Если передан turn_detector (Smart Turn, см. turn_detector.py): на короткой паузе
+       turn_check_silence_s спрашиваем модель, закончена ли фраза. «Да» — режем сразу, не
+       дожидаясь silence_s. «Нет» — досиживаем silence_s, как в п.1. Детектор только
+       укорачивает ожидание и никогда не удлиняет; при его отказе (None) всё как было.
     """
 
     def __init__(self, threshold: float = 0.5, min_speech_s: float = 0.3,
                  silence_s: float = 0.6, soft_cut_s: float = 5.0,
                  soft_cut_prob: float = 0.7, max_speech_s: float = 15.0,
-                 sample_rate: int = 16000):
+                 sample_rate: int = 16000, turn_detector=None,
+                 turn_check_silence_s: float = 0.25):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
@@ -40,6 +45,9 @@ class SileroVAD:
         self.soft_cut_prob = soft_cut_prob
         self.max_speech_s = max_speech_s
         self.sample_rate = sample_rate
+        # Детектор конца фразы спрашиваем раньше, чем истечёт silence_s — иначе смысла нет
+        self.turn_detector = turn_detector
+        self.turn_check_silence_s = min(float(turn_check_silence_s), silence_s)
 
         # Загрузка модели Silero VAD
         self._model, self._utils = torch.hub.load(
@@ -55,6 +63,10 @@ class SileroVAD:
         self._total_samples: int = 0
         # Для мягкой разрезки: счётчик фреймов с низкой prob
         self._low_prob_samples: int = 0
+        # Детектор конца фразы спрашиваем один раз на сегмент: пока копится только тишина,
+        # его ответ не изменится, а каждый вызов — это десятки миллисекунд в этом же потоке
+        self._turn_asked: bool = False
+        self.turn_cuts: int = 0
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -63,6 +75,7 @@ class SileroVAD:
         self._silence_samples = 0
         self._total_samples = 0
         self._low_prob_samples = 0
+        self._turn_asked = False
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
@@ -90,6 +103,8 @@ class SileroVAD:
                     self._speech_start = current_time
                 self._speech_buffer.append(chunk)
                 self._silence_samples = 0
+                # Речь продолжилась — на следующей паузе детектор спросим заново
+                self._turn_asked = False
 
                 # Мягкая разрезка: prob выше threshold, но ниже soft_cut_prob
                 if prob < self.soft_cut_prob:
@@ -118,8 +133,23 @@ class SileroVAD:
                 if self._speech_start is not None:
                     self._speech_buffer.append(chunk)
                     self._silence_samples += len(chunk)
+                    silence_now = self._silence_samples / self.sample_rate
 
-                    if self._silence_samples / self.sample_rate >= self.silence_s:
+                    # Семантический срез: фраза уже звучит законченной — не ждём остаток паузы.
+                    # Спрашиваем один раз на паузу и только если речи набралось на реплику
+                    if (self.turn_detector is not None and not self._turn_asked
+                            and self.turn_check_silence_s <= silence_now < self.silence_s):
+                        self._turn_asked = True
+                        speech_s = (sum(len(b) for b in self._speech_buffer)
+                                    - self._silence_samples) / self.sample_rate
+                        if speech_s >= self.min_speech_s:
+                            if self.turn_detector.is_complete(np.concatenate(self._speech_buffer)):
+                                self.turn_cuts += 1
+                                segment = self._finalize_segment()
+                                if segment is not None:
+                                    return segment
+
+                    if silence_now >= self.silence_s:
                         # Пауза достаточно длинная — сегмент готов
                         segment = self._finalize_segment()
                         if segment is not None:
@@ -156,6 +186,7 @@ class SileroVAD:
         self._speech_start = None
         self._silence_samples = 0
         self._low_prob_samples = 0
+        self._turn_asked = False
         self._model.reset_states()
 
         # Фильтр коротких сегментов
