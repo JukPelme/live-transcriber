@@ -368,6 +368,16 @@ class VoiceTranslator:
         discord = None
         if self.play_local is None:
             import discord  # noqa: F811
+        try:
+            self._speak_loop(discord, io)
+        except Exception as e:  # noqa: BLE001
+            # Поток озвучки умирал молча: перевод в логе есть, а голоса нет, и причину
+            # видно только в stderr. Теперь говорим вслух (поймано у клиента 08.10)
+            import traceback
+            self._on_status(f"ОЗВУЧКА ОСТАНОВИЛАСЬ: {type(e).__name__}: {e}")
+            self._on_debug(traceback.format_exc())
+
+    def _speak_loop(self, discord, io) -> None:
         while not self._stop.is_set():
             item = self._speak_q.get()
             if item is None:
