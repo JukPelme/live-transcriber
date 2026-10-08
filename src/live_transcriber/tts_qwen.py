@@ -31,7 +31,7 @@ def patch_mimi_rope() -> str:
     """
     try:
         from transformers import MimiConfig
-    except ImportError:
+    except Exception:  # noqa: BLE001 — патч вспомогательный, он не должен ронять загрузку модели
         return ""
     if hasattr(MimiConfig, "rope_theta"):
         return ""

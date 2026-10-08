@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import sys
 import types
@@ -21,6 +22,9 @@ REF = Path(__file__).parent / "profiles" / "dmitriy_ref.wav"
 
 def fake_torch():
     t = types.ModuleType("torch")
+    # Без __spec__ настоящий transformers при импорте падает на проверке «а torch ли это»,
+    # и мы проверяли бы не выбор рантайма, а поведение заглушки
+    t.__spec__ = importlib.machinery.ModuleSpec("torch", None)
     t.bfloat16, t.float32 = "bf16", "fp32"
     t.__version__ = "2.12.0+cu128"
     t.version = types.SimpleNamespace(cuda="12.8")
