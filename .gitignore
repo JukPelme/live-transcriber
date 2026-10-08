@@ -12,3 +12,11 @@ profiles/*.json
 
 # Личные конфиги: правки под свой ПК, не уезжают в репо и не конфликтуют при pull
 config-my*.yaml
+
+# Рабочий мусор запусков (у каждого свой, в репо не нужен)
+app_settings.json
+discord_app_settings.json
+overlay_state.json
+models/
+*.log
+before-faster.txt
