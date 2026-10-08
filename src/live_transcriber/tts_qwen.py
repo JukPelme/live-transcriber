@@ -46,6 +46,8 @@ class QwenCloneTTS:
         self._model = None
         self._prompt = None
         self._lock = threading.Lock()
+        # Какой рантайм реально работает: "faster" (CUDA-графы) или "vanilla"
+        self.engine = ""
         # Диагностика скорости: синтез 8-12 с на фразу (замер клиента 19.09) — это не ценник модели,
         # а симптом. Чаще всего причина в том, что считает CPU: pip install qwen-tts тянет torch
         # как зависимость и может положить CPU-сборку поверх cu128. Храним факты, чтобы не гадать
@@ -66,10 +68,25 @@ class QwenCloneTTS:
                 self.ref_text = txt.read_text(encoding="utf-8").strip()
         try:
             import torch
-            from qwen_tts import Qwen3TTSModel
         except ImportError as e:
-            self.last_error = f"нет пакета qwen-tts ({e}). В venv: pip install qwen-tts soundfile"
+            self.last_error = f"нет torch ({e})"
             return False
+        # Быстрый рантайм предпочтительнее: ванильный qwen-tts дёргает ~500 CUDA-ядер на шаг
+        # декода из Python, и карта простаивает. Замер на RTX 5080 Laptop 08.10: RTF 1.85-2.15,
+        # то есть синтез вдвое дольше самой фразы. faster-qwen3-tts гоняет тот же шаг одним
+        # CUDA-графом; авторы заявляют 5-9x. Модель и веса те же самые
+        Faster = Vanilla = None
+        try:
+            from faster_qwen3_tts import FasterQwen3TTS as Faster
+        except ImportError:
+            pass
+        if Faster is None:
+            try:
+                from qwen_tts import Qwen3TTSModel as Vanilla
+            except ImportError as e:
+                self.last_error = (f"нет ни faster-qwen3-tts, ни qwen-tts ({e}). В venv: "
+                                   f"pip install faster-qwen3-tts soundfile")
+                return False
         try:
             dev = self.device
             if dev == "auto":
@@ -85,11 +102,27 @@ class QwenCloneTTS:
                                  f"под свою карту: pip install --force-reinstall torch --index-url "
                                  f"https://download.pytorch.org/whl/cu128")
             dtype = torch.bfloat16 if dev.startswith("cuda") else torch.float32
-            self._model = Qwen3TTSModel.from_pretrained(self.model_name, device_map=dev, dtype=dtype)
-            # ref_text есть → ICL-режим (точнее тембр и манера); нет → только вектор голоса
-            self._prompt = self._model.create_voice_clone_prompt(
-                ref_audio=str(p), ref_text=self.ref_text or None, x_vector_only_mode=not self.ref_text)
-            self.resolved_name = f"клон {p.stem} ({'ICL' if self.ref_text else 'x-vector'}, {dev})"
+            if Faster is not None:
+                self.engine = "faster"
+                # У faster параметр зовётся device (не device_map), как в его README
+                self._model = Faster.from_pretrained(self.model_name, device=dev, dtype=dtype)
+                # Захват CUDA-графов заранее: иначе первая живая фраза оплатит его из кармана
+                # собеседника. Греем в фоне нельзя — графы пишутся на том же потоке
+                try:
+                    self._model.warmup()
+                except Exception as e:  # noqa: BLE001
+                    self.env_note += f" | warmup не удался ({type(e).__name__}), первая фраза будет дольше"
+                # Промпт референса faster кэширует сам по (ref_audio, ref_text, xvec_only)
+                self._prompt = None
+            else:
+                self.engine = "vanilla"
+                self._model = Vanilla.from_pretrained(self.model_name, device_map=dev, dtype=dtype)
+                # ref_text есть → ICL-режим (точнее тембр и манера); нет → только вектор голоса
+                self._prompt = self._model.create_voice_clone_prompt(
+                    ref_audio=str(p), ref_text=self.ref_text or None, x_vector_only_mode=not self.ref_text)
+            mode = "ICL" if self.ref_text else "x-vector"
+            speed = "CUDA-графы" if self.engine == "faster" else "обычный рантайм, медленно"
+            self.resolved_name = f"клон {p.stem} ({mode}, {dev}, {speed})"
             self.last_error = ""
             return True
         except Exception as e:  # noqa: BLE001
@@ -103,7 +136,7 @@ class QwenCloneTTS:
         extra = f", тишины срезано {self.last_wasted_s:.1f}с" if self.last_wasted_s > 0.3 else ""
         verdict = " — МЕДЛЕННЕЕ реального времени" if self.last_rtf > 1.0 else ""
         return (f"синтез {self.last_ms / 1000:.1f}с на {self.last_audio_s:.1f}с звука "
-                f"(RTF {self.last_rtf:.2f}{verdict}){extra}")
+                f"(RTF {self.last_rtf:.2f}{verdict}, рантайм {self.engine or '?'}){extra}")
 
     def synth(self, text: str) -> bytes:
         text = text.strip()
@@ -115,10 +148,19 @@ class QwenCloneTTS:
         try:
             t0 = time.perf_counter()
             with self._lock:
-                wavs, sr = self._model.generate_voice_clone(
-                    text=text, language=self.lang, voice_clone_prompt=self._prompt,
-                    do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
-                    max_new_tokens=max_tokens)
+                if self.engine == "faster":
+                    # Здесь промпт не передаём: faster сам кэширует разбор референса по пути файла,
+                    # а имя параметра режима другое (xvec_only вместо x_vector_only_mode)
+                    wavs, sr = self._model.generate_voice_clone(
+                        text=text, language=self.lang, ref_audio=self.ref_audio,
+                        ref_text=self.ref_text, xvec_only=not self.ref_text,
+                        do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
+                        max_new_tokens=max_tokens)
+                else:
+                    wavs, sr = self._model.generate_voice_clone(
+                        text=text, language=self.lang, voice_clone_prompt=self._prompt,
+                        do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
+                        max_new_tokens=max_tokens)
             self.last_ms = (time.perf_counter() - t0) * 1000.0
             self.last_error = ""
             wav = np.asarray(wavs[0], dtype=np.float32).reshape(-1)

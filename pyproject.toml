@@ -28,7 +28,12 @@ dependencies = [
 qwen = ["qwen-asr"]
 # discord.py>=2.7 тянет davey (DAVE E2EE, обязателен в Discord с 03.2026); расшифровка приёма — патч в discord_bot.py
 discord = ["discord.py[voice]>=2.7", "discord-ext-voice-recv>=0.5.2a179"]
-clone = ["qwen-tts", "soundfile"]
+# Клон голоса. faster-qwen3-tts — тот же Qwen3-TTS, но шаг декода идёт одним CUDA-графом:
+# ванильный qwen-tts дал RTF ~2 на RTX 5080 Laptop (замер 08.10), для живого разговора не годится.
+# ВНИМАНИЕ: faster тянет transformers 5.x + qwen-tts-hf, а ванильный qwen-tts требует ==4.57.3 —
+# вместе они не живут, ставить что-то одно. Код в tts_qwen.py сам выберет, что установлено
+clone = ["faster-qwen3-tts", "soundfile"]
+clone-vanilla = ["qwen-tts", "soundfile"]
 
 [project.scripts]
 live-transcriber = "live_transcriber.cli:main"
