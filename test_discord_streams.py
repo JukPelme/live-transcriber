@@ -103,8 +103,59 @@ def main() -> int:
     print(f"{'OK  ' if ok else 'FAIL'} config-discord.yaml: turn_detection={cfg.vad.turn_detection}")
     bad += not ok
 
+    bad += check_speaker_without_discord(bot)
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
+
+
+def check_speaker_without_discord(bot) -> int:
+    """Поток озвучки обязан жить без discord.py.
+
+    08.10 он решал про импорт на старте, по play_local. Но start() поднимает поток ДО того,
+    как run_local назначит play_local, — локальный режим выглядел как режим бота, поток падал
+    на ModuleNotFoundError и голос молчал при живом переводе в логе.
+    """
+    import queue
+    import threading
+
+    saved = sys.modules.get("discord", "absent")
+    sys.modules["discord"] = None              # None в sys.modules = «пакета нет», import падает
+    try:
+        vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+        vt._stop = threading.Event()
+        vt._speak_q = queue.Queue()
+        vt._tts = None
+        vt.debug = True
+        vt.play_local = None                   # как на старте потока: run_local ещё не отработал
+        vt.get_vc = lambda: None
+        said = []
+        vt._on_status = said.append
+        vt._on_debug = said.append
+        played = []
+
+        def speak_later():
+            vt.play_local = played.append      # run_local назначает устройство после start()
+            vt._speak_q.put(b"\x00" * 1920)
+            vt._speak_q.put(None)
+
+        threading.Timer(0.05, speak_later).start()
+        t = threading.Thread(target=vt._speaker, daemon=True)
+        t.start()
+        t.join(timeout=5.0)
+
+        crashed = [s for s in said if "ОЗВУЧКА ОСТАНОВИЛАСЬ" in str(s)]
+        ok_alive = not crashed and not t.is_alive()
+        print(f"{'OK  ' if ok_alive else 'FAIL'} озвучка без discord.py: "
+              + (f"упала — {crashed[0]}" if crashed else "поток дожил до конца очереди"))
+        ok_played = len(played) == 1
+        print(f"{'OK  ' if ok_played else 'FAIL'} звук ушёл в устройство: {len(played)} фрагм. (ждём 1)")
+        return (not ok_alive) + (not ok_played)
+    finally:
+        if saved == "absent":
+            sys.modules.pop("discord", None)
+        else:
+            sys.modules["discord"] = saved
 
 
 if __name__ == "__main__":

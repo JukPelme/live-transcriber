@@ -362,14 +362,12 @@ class VoiceTranslator:
     def _speaker(self) -> None:
         """Играет озвучку в канал по очереди: следующая фраза ждёт, пока договорит предыдущая."""
         import io
-        # discord.py нужен только для игры В КАНАЛ. В локальном режиме (play_local) его может
-        # не быть вовсе, и безусловный импорт ронял весь поток озвучки: бот молчал, хотя синтез
-        # работал. Поймано у клиента 08.10 — ModuleNotFoundError: No module named 'discord'
-        discord = None
-        if self.play_local is None:
-            import discord  # noqa: F811
+        # discord.py нужен только для игры В КАНАЛ, и импортируется ниже, прямо перед vc.play.
+        # Решать это здесь, на старте потока, нельзя: start() поднимает поток ДО того, как
+        # run_local назначит play_local, поэтому локальный режим выглядел как «нужен discord»
+        # и весь поток озвучки падал на ModuleNotFoundError (поймано у клиента 08.10)
         try:
-            self._speak_loop(discord, io)
+            self._speak_loop(io)
         except Exception as e:  # noqa: BLE001
             # Поток озвучки умирал молча: перевод в логе есть, а голоса нет, и причину
             # видно только в stderr. Теперь говорим вслух (поймано у клиента 08.10)
@@ -377,7 +375,7 @@ class VoiceTranslator:
             self._on_status(f"ОЗВУЧКА ОСТАНОВИЛАСЬ: {type(e).__name__}: {e}")
             self._on_debug(traceback.format_exc())
 
-    def _speak_loop(self, discord, io) -> None:
+    def _speak_loop(self, io) -> None:
         while not self._stop.is_set():
             item = self._speak_q.get()
             if item is None:
@@ -410,6 +408,7 @@ class VoiceTranslator:
             if vc is None or not vc.is_connected():
                 continue
             try:
+                import discord  # есть только в режиме бота; в локальном сюда не доходим
                 while vc.is_playing():
                     time.sleep(0.05)
                 if self.debug:
