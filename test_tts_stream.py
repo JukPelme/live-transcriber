@@ -143,6 +143,34 @@ def main() -> int:
     print(f"{'OK  ' if ok_ended else 'FAIL'} режим потока закрыт после фразы")
     bad += not ok_ended
 
+    # --- 4b. генерация не ждёт воспроизведения
+    # Воспроизведение блокирующее: пока кусок играет, в ОДНОМ потоке генератор стоит, и на стыках
+    # появляются паузы — клиент услышал это как прерывания. Проверяем, что генератор успевает
+    # отдать всё, пока проигрывается первый кусок.
+    class SlowPlayer(FakeTTS):
+        pass
+
+    tts5, player5 = FakeTTS(chunks=4), make_player()
+    vt5 = make_vt(bot, tts5, player5)
+    gen_done = {}
+    orig_stream = tts5.synth_stream
+
+    def timed_stream(text):
+        for c in orig_stream(text):
+            yield c
+        gen_done["t"] = time.perf_counter()
+
+    tts5.synth_stream = timed_stream
+    vt5.play_local = lambda pcm: time.sleep(0.25)     # «устройство» играет медленно
+    start = time.perf_counter()
+    vt5._stream_speech("テスト", start)
+    total = time.perf_counter() - start
+    gen_at = gen_done.get("t", start) - start
+    ok_parallel = gen_at < total * 0.7
+    print(f"{'OK  ' if ok_parallel else 'FAIL'} генерация шла параллельно игре: "
+          f"закончила на {gen_at * 1000:.0f} мс из {total * 1000:.0f} мс")
+    bad += not ok_parallel
+
     # --- 5. откаты
     tts3, player3 = FakeTTS(chunks=2), make_player()
     vt3 = make_vt(bot, tts3, player3, streaming=False)

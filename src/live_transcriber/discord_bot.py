@@ -450,6 +450,26 @@ class VoiceTranslator:
 
         tts.stream_chunk = max(2, int(d.tts_stream_chunk))
         need = max(0.0, float(d.tts_prebuffer_s)) * 48000 * 4     # байт на prebuffer_s звука
+
+        # Воспроизведение — в отдельном потоке. play_local пишет в устройство блокирующе, и пока
+        # кусок играет, генератор в этом же потоке стоит: следующий кусок начинает считаться
+        # только после того, как доиграл предыдущий. На стыках получались паузы — именно их
+        # клиент и услышал как прерывания. Теперь генерация идёт, пока звук играет
+        out: queue.Queue = queue.Queue(maxsize=16)
+
+        def writer():
+            while True:
+                item = out.get()
+                if item is None:
+                    break
+                try:
+                    self.play_local(item)
+                except Exception as e:  # noqa: BLE001
+                    self._on_status(f"озвучка в устройство: {e}")
+
+        pump = threading.Thread(target=writer, daemon=True, name="tts-stream-writer")
+        pump.start()
+
         buf, played, started = bytearray(), 0.0, False
         try:
             for chunk in tts.synth_stream(text):
@@ -459,21 +479,23 @@ class VoiceTranslator:
                 if not started:
                     started = True
                     peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
-                    player.begin_stream(peak)     # уровень фразы — по первому куску, дальше держим
+                    player.begin_stream(peak)     # уровень фразы — по первому буферу, дальше держим
                     if self.debug:
                         wait = time.perf_counter() - t0
                         self._on_status(f"· поток: заговорил через {wait:.1f}с "
                                         f"(первый кусок {getattr(tts, 'first_chunk_ms', 0):.0f} мс)")
                 played += len(buf) / (48000 * 4)
-                self.play_local(bytes(buf))
+                out.put(bytes(buf))
                 buf = bytearray()
             if buf:
                 if not started:
                     peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
                     player.begin_stream(peak)
                 played += len(buf) / (48000 * 4)
-                self.play_local(bytes(buf))
+                out.put(bytes(buf))
         finally:
+            out.put(None)
+            pump.join(timeout=30.0)      # дослушать очередь до конца, иначе фраза обрывается
             player.end_stream()
 
         if not played:
