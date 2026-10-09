@@ -202,21 +202,32 @@ class NemotronDiarizer:
 
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self._sess = ort.InferenceSession(str(path), so, providers=providers)
-        used = self._sess.get_providers()[0]
 
-        # Просили видеокарту, а получили процессор: CUDA-провайдер есть в списке, но не завёлся
-        # (не нашлись cudnn/cublas). Оставлять fp16 на процессоре нельзя — он там эмулируется
-        # и считает медленнее int8 втрое. Молча пересаживаемся и говорим, что случилось
-        if variant == "fp16" and used == "CPUExecutionProvider":
-            self._log("Диаризация: CUDA не завелась (onnxruntime не нашёл cudnn/cublas), "
-                      "беру int8 для процессора. Проверь, что стоит onnxruntime-gpu, а не onnxruntime")
-            graph, data, mb = VARIANTS["int8"]
-            variant = "int8"
-            self._download(data)
-            path = self._download(graph)
-            self._sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
-            used = self._sess.get_providers()[0]
+        # Список попыток: сначала то, что просили, потом запасные. Пробуем КАЖДУЮ только со
+        # своим провайдером, без списка-с-запасным: иначе onnxruntime при отказе CUDA молча
+        # уходит на процессор, и причина теряется. У клиента 09.10 так и вышло — Smart Turn
+        # на CUDA работал, а эта модель оказалась на процессоре без единого слова почему.
+        plan = [(variant, providers[0])]
+        if providers[0] == "CUDAExecutionProvider":
+            if variant == "fp16":
+                plan.append(("fp32", "CUDAExecutionProvider"))   # вдруг дело в fp16-ядрах
+            plan.append(("int8", "CPUExecutionProvider"))
+        last_err = ""
+        for want, prov in plan:
+            graph, data, mb = VARIANTS[want]
+            try:
+                self._download(data)
+                p = self._download(graph)
+                sess = ort.InferenceSession(str(p), so, providers=[prov])
+                if sess.get_providers()[0] != prov:
+                    raise RuntimeError(f"сессия поднялась на {sess.get_providers()[0]}, а не на {prov}")
+                self._sess, variant, used = sess, want, prov
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = f"{type(e).__name__}: {str(e)[:200]}"
+                self._log(f"Диаризация: {want} на {prov.replace('ExecutionProvider', '')} не вышло — {last_err}")
+        else:
+            raise RuntimeError(f"ни один вариант не запустился. Последняя ошибка — {last_err}")
 
         self.resolved = f"{variant} на {used.replace('ExecutionProvider', '')} ({mb} МБ)"
         self._log(f"Диаризация: Nemotron-3, {self.resolved}")
