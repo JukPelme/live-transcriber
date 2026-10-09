@@ -84,6 +84,7 @@ class DiscordApp:
             "llm_model": self.v_llm.get(),
             "tts": self.v_tts.get(),
             "my_silence": self.v_silence.get(),
+            "tts_volume": self.v_volume.get(),
             "turn": bool(self.v_turn.get()),
             "domain": self.v_domain.get(),
             "names": self.v_names.get(),
@@ -108,6 +109,7 @@ class DiscordApp:
         self.v_llm.set(s.get("llm_model", LLM_MODELS[0]))
         self.v_tts.set(s.get("tts", "qwen"))
         self.v_silence.set(s.get("my_silence", 0.8))
+        self.v_volume.set(s.get("tts_volume", 1.0))
         self.v_turn.set(s.get("turn", True))
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
@@ -163,12 +165,17 @@ class DiscordApp:
         self.v_tts = tk.StringVar()
         self.v_silence = tk.DoubleVar()
         self.v_turn = tk.BooleanVar()
+        self.v_volume = tk.DoubleVar()
         voice = ttk.Frame(box)
         ttk.Combobox(voice, textvariable=self.v_tts, values=TTS_BACKENDS, width=10,
                      state="readonly").pack(side="left")
         ttk.Label(voice, text="  пауза конца фразы, с:").pack(side="left")
         ttk.Spinbox(voice, textvariable=self.v_silence, from_=0.3, to=2.0, increment=0.1,
                     width=5).pack(side="left", padx=(6, 0))
+        ttk.Label(voice, text="  громкость:").pack(side="left")
+        # Крутится на лету, без перезапуска: собеседник слышит клон ровно с этим уровнем
+        ttk.Spinbox(voice, textvariable=self.v_volume, from_=0.1, to=3.0, increment=0.1, width=5,
+                    command=self._apply_volume).pack(side="left", padx=(6, 0))
         ttk.Checkbutton(voice, text="конец фразы по смыслу (Smart Turn)",
                         variable=self.v_turn).pack(side="left", padx=(14, 0))
         row(2, "Мой голос", voice)
@@ -249,6 +256,21 @@ class DiscordApp:
             pass
         self.root.after(80, self._drain)
 
+    def _apply_volume(self) -> None:
+        """Громкость клона — единственная настройка, которую меняем прямо во время разговора.
+
+        Остальные уезжают в конфиг при старте, а эту подкручивают по ходу: собеседник сказал
+        «тебя еле слышно» — крутнул и говоришь дальше, не перезапуская перевод.
+        """
+        try:
+            v = float(self.v_volume.get())
+        except (ValueError, tk.TclError):
+            return
+        player = getattr(self._vt, "player", None) if self._vt is not None else None
+        if player is not None and v > 0:
+            player.volume = v
+            self.status.configure(text=f"громкость клона x{v:g}")
+
     def _post(self, kind: str, payload) -> None:
         self._q.put((kind, payload))
 
@@ -259,6 +281,7 @@ class DiscordApp:
         cfg.discord.mode = "local"
         cfg.discord.my_silence_s = float(self.v_silence.get())
         cfg.discord.tts_backend = self.v_tts.get()
+        cfg.discord.tts_volume = float(self.v_volume.get() or 1.0)
         cfg.vad.turn_detection = bool(self.v_turn.get())
         model = self.v_llm.get().strip()
         if model:

@@ -193,6 +193,8 @@ class VoiceTranslator:
         self.get_vc = lambda: None
         # Локальный режим: вместо канала Discord озвучка играет в устройство (виртуальный микрофон)
         self.play_local: Optional[callable] = None
+        # Сам плеер — чтобы окно могло крутить громкость клона прямо во время разговора
+        self.player = None
         # Различение голосов собеседников в общем потоке (локальный режим). None = выключено
         self._diar = None
 
@@ -743,6 +745,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
         player = OutputPlayer(d.local_tts_out, volume=d.tts_volume)
         player.start()
         vt.play_local = player.play
+        vt.player = player              # окну нужен доступ к громкости на лету
         vol = f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else ""
         vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
     peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
