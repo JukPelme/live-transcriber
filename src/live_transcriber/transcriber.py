@@ -152,9 +152,12 @@ class WhisperTranscriber:
         if self._last_text and full_text in self._last_text:
             self._last_text = ""
             return None
-        self._last_text = full_text
 
         avg_confidence = (total_prob / count) if count > 0 else 0.0
+        if self._echoes_prompt(full_text, avg_confidence):
+            self._last_text = ""
+            return None
+        self._last_text = full_text
 
         return TranscriptionResult(
             text=full_text,
@@ -164,6 +167,23 @@ class WhisperTranscriber:
             confidence=avg_confidence,
             words=all_words if all_words else None,
         )
+
+    # Подсказку whisper модель выдаёт за расшифровку, когда звук короткий или неразборчивый.
+    # В сессии клиента 09.10 так пролезли 24 реплики «おわらび、デッドロック。» — это слово
+    # в слово initial_prompt, и все с уверенностью ниже −0.6. Отрезаем именно такие:
+    # уверенный повтор подсказки (человек правда назвал имя) при этом остаётся
+    PROMPT_ECHO_CONF = -0.55
+
+    def _echoes_prompt(self, text: str, avg_logprob: float) -> bool:
+        prompt = (self.initial_prompt or "").strip()
+        if not prompt or avg_logprob > self.PROMPT_ECHO_CONF:
+            return False
+        norm = lambda s: re.sub(r"[\s、。,.!?！？~〜ー]+", "", s)        # noqa: E731
+        t, p = norm(text), norm(prompt)
+        if not t or not p:
+            return False
+        # Текст целиком лежит внутри подсказки (или наоборот) и ничего своего не добавляет
+        return (t in p or p in t) and len(t) <= len(p) + 2
 
     def _is_hallucination(self, text: str) -> bool:
         """Известные галлюцинации: полные паттерны всегда, японские концовки — только в коротких сегментах."""
