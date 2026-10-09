@@ -450,12 +450,15 @@ class VoiceTranslator:
             else:
                 pcm = item
             if self.play_local is not None:
+                if self.debug:
+                    # Строку уровня считаем ДО try и через getattr: отладочный вывод не должен
+                    # решать, прозвучит ли фраза. С ним внутри try любая мелочь здесь молча
+                    # съедала воспроизведение — поймано тестом сразу после добавления
+                    p = getattr(self, "player", None)
+                    gain = getattr(p, "last_gain", 1.0)
+                    lvl = f", пик {p.peak_db:.0f} дБ → x{gain:.1f}" if p is not None and gain != 1.0 else ""
+                    self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с{lvl}")
                 try:
-                    if self.debug:
-                        p = self.player
-                        lvl = (f", пик {p.peak_db:.0f} дБ → x{p.last_gain:.1f}"
-                               if p is not None and p.last_gain != 1.0 else "")
-                        self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с{lvl}")
                     self.play_local(pcm)
                 except Exception as e:  # noqa: BLE001
                     self._on_status(f"озвучка в устройство: {e}")
