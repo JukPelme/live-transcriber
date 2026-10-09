@@ -184,6 +184,16 @@ class NemotronDiarizer:
         _add_cuda_dll_dirs()
         import onnxruntime as ort
 
+        # Штатный способ подсунуть onnxruntime библиотеки CUDA и cuDNN из пакета torch
+        # (есть с 1.21). Без него он ищет их только в PATH, не находит и молча считает на
+        # процессоре: get_available_providers() при этом ВРЁТ — там перечислены провайдеры,
+        # с которыми пакет собран, а не те, что реально поднимаются
+        if hasattr(ort, "preload_dlls"):
+            try:
+                ort.preload_dlls()
+            except Exception as e:  # noqa: BLE001
+                self._log(f"Диаризация: preload_dlls не отработал ({type(e).__name__}), пробуем как есть")
+
         have_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
         variant = self.variant
         if variant == "auto":
@@ -228,6 +238,14 @@ class NemotronDiarizer:
                 self._log(f"Диаризация: {want} на {prov.replace('ExecutionProvider', '')} не вышло — {last_err}")
         else:
             raise RuntimeError(f"ни один вариант не запустился. Последняя ошибка — {last_err}")
+
+        if used == "CPUExecutionProvider" and providers[0] == "CUDAExecutionProvider":
+            # Самая частая причина на Windows: пакет из PyPI собран под CUDA 13, а в системе
+            # 12.x (её приносит torch). Тогда DLL провайдера не грузится, и всё идёт на процессор
+            self._log("Диаризация: видеокарта не поднялась. Обычно это несовпадение CUDA: пакет "
+                      "onnxruntime-gpu из PyPI собран под CUDA 13, а torch принёс 12.8. Сборка под 12.x: "
+                      "pip install onnxruntime-gpu --index-url "
+                      "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/")
 
         self.resolved = f"{variant} на {used.replace('ExecutionProvider', '')} ({mb} МБ)"
         self._log(f"Диаризация: Nemotron-3, {self.resolved}")

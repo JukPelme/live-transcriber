@@ -124,9 +124,16 @@ class SmartTurn:
             providers = (["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda
                          else ["CPUExecutionProvider"])
             self._sess = ort.InferenceSession(str(path), sess_options=so, providers=providers)
+            # Смотрим ФАКТИЧЕСКИЙ провайдер, а не запрошенный: при несовпадении версий CUDA
+            # onnxruntime молча садится на процессор, а мы писали в лог «CUDA». Вдобавок под
+            # CUDA качается fp32-модель 32 МБ вместо int8 на 8 МБ, и на процессоре она вдвое дольше
+            real = self._sess.get_providers()[0]
+            if use_cuda and real != "CUDAExecutionProvider":
+                self._say("Smart Turn: CUDA не поднялась, считаю на процессоре. Для него лучше "
+                          "vad.turn_provider: \"cpu\" — тогда возьмётся лёгкая int8-модель")
             self._fe = WhisperFeatureExtractor(chunk_length=WINDOW_S)
             # log-mel на GPU, если он уже есть в процессе (whisper всё равно держит torch+CUDA)
-            self._fe_device = "cuda" if use_cuda else None
+            self._fe_device = "cuda" if real == "CUDAExecutionProvider" else None
         except Exception as e:  # noqa: BLE001
             self.note = f"не загрузилась: {type(e).__name__}: {e}"
             self._say(f"Smart Turn выключен — {self.note}")
