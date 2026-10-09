@@ -206,13 +206,19 @@ class InputCapture:
 class OutputPlayer:
     """Играет PCM int16 48 кГц стерео в устройство вывода (виртуальный микрофон). Блокирующий play()."""
 
-    def __init__(self, device: str, volume: float = 1.0):
+    def __init__(self, device: str, volume: float = 1.0,
+                 target_db: Optional[float] = -3.0, max_gain: float = 20.0):
         self.device_sub = device
         self.device_name = ""
-        # Громкость клона в канале. Синтез выдаёт свой уровень, и он не обязан совпадать
-        # с тем, как слышно остальных: 1.0 = как есть, 2.0 = вдвое громче, 0.5 = тише
+        # Громкость клона в канале поверх нормализации: 1.0 = как есть, 2.0 = вдвое громче
         self.volume = float(volume) if volume > 0 else 1.0
-        self.peak_db = -120.0
+        # Нормализация: синтез отдаёт фразы с плавающим уровнем, обычно тихим (пик −20…−25 дБ).
+        # Простой множитель это не лечит — «даже на x3 тихо». Тянем КАЖДУЮ фразу пиком
+        # к target_db, тогда клон звучит ровно и в полный голос. None = не трогать уровень
+        self.target_db = target_db
+        self.max_gain = float(max_gain)     # потолок, чтобы шипение в паузе не раздувалось до речи
+        self.peak_db = -120.0               # уровень последней фразы ДО нормализации
+        self.last_gain = 1.0
         self._lock = threading.Lock()
         self._pa = None
         self._stream = None
@@ -243,13 +249,20 @@ class OutputPlayer:
     def play(self, pcm: bytes) -> None:
         if not pcm or self._stream is None:
             return
-        if self.volume != 1.0:
-            # Умножаем во float и обрезаем по краям: в int16 переполнение даёт не громкость,
-            # а треск — тихие места станут щелчками, и собеседник услышит искажённый голос
-            x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) * self.volume
-            pcm = np.clip(x, -32768, 32767).astype(np.int16).tobytes()
-        peak = float(np.abs(np.frombuffer(pcm, dtype=np.int16)).max()) / 32768.0
+        x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+        peak = float(np.abs(x).max()) / 32768.0
         self.peak_db = 20 * float(np.log10(peak)) if peak > 1e-6 else -120.0
+
+        gain = self.volume
+        if self.target_db is not None and peak > 1e-4:
+            # Во сколько раз поднять пик фразы до целевого уровня. Ограничиваем сверху,
+            # иначе почти тишину (вздох, щелчок) раздует до полного размаха
+            gain *= min(self.max_gain, (10.0 ** (self.target_db / 20.0)) / peak)
+        self.last_gain = gain
+        if gain != 1.0:
+            # Считаем во float и обрезаем по краям: переполнение int16 даёт не громкость,
+            # а треск — громкие места превратятся в щелчки, и собеседник услышит хрип
+            pcm = np.clip(x * gain, -32768, 32767).astype(np.int16).tobytes()
         if self._sr != PLAY_SR:
             x = np.frombuffer(pcm, dtype=np.int16).reshape(-1, 2).astype(np.float32)
             n = int(len(x) * self._sr / PLAY_SR)

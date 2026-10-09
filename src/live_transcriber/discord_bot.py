@@ -452,7 +452,10 @@ class VoiceTranslator:
             if self.play_local is not None:
                 try:
                     if self.debug:
-                        self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с")
+                        p = self.player
+                        lvl = (f", пик {p.peak_db:.0f} дБ → x{p.last_gain:.1f}"
+                               if p is not None and p.last_gain != 1.0 else "")
+                        self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с{lvl}")
                     self.play_local(pcm)
                 except Exception as e:  # noqa: BLE001
                     self._on_status(f"озвучка в устройство: {e}")
@@ -742,11 +745,12 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
     d = cfg.discord
     player = None
     if d.speak:
-        player = OutputPlayer(d.local_tts_out, volume=d.tts_volume)
+        player = OutputPlayer(d.local_tts_out, volume=d.tts_volume, target_db=d.tts_target_db)
         player.start()
         vt.play_local = player.play
         vt.player = player              # окну нужен доступ к громкости на лету
-        vol = f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else ""
+        norm = f", уровень {d.tts_target_db:g} дБ" if d.tts_target_db is not None else ", без нормализации"
+        vol = (f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else "") + norm
         vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
     peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
     peer.start()
