@@ -220,6 +220,7 @@ class OutputPlayer:
         self.peak_db = -120.0               # уровень последней фразы ДО нормализации
         self.last_gain = 1.0
         self.clipped = False                # усиление пришлось подрезать, чтобы не было хрипа
+        self._stream_gain = None            # не None = идёт потоковая фраза с фиксированным усилением
         self._lock = threading.Lock()
         self._pa = None
         self._stream = None
@@ -254,6 +255,20 @@ class OutputPlayer:
         peak = float(np.abs(x).max()) / 32768.0
         self.peak_db = 20 * float(np.log10(peak)) if peak > 1e-6 else -120.0
 
+        if self._stream_gain is not None:
+            # Внутри одной фразы усиление держим постоянным. Пересчитывать его на каждом куске
+            # нельзя: тихий кусок разогнало бы, громкий придавило — и голос «дышал» бы прямо
+            # посреди реплики. Берём уровень по первому куску с речью и живём с ним до конца
+            gain = self._stream_gain
+            self.clipped = peak * gain > 0.995
+            if self.clipped:
+                gain = 0.995 / peak
+            self.last_gain = gain
+            if gain != 1.0:
+                pcm = np.clip(x * gain, -32768, 32767).astype(np.int16).tobytes()
+            self._write(pcm)
+            return
+
         gain = self.volume
         if self.target_db is not None and peak > 1e-4:
             # Во сколько раз поднять пик фразы до целевого уровня. Ограничиваем сверху,
@@ -271,6 +286,10 @@ class OutputPlayer:
             # Считаем во float и обрезаем по краям: переполнение int16 даёт не громкость,
             # а треск — громкие места превратятся в щелчки, и собеседник услышит хрип
             pcm = np.clip(x * gain, -32768, 32767).astype(np.int16).tobytes()
+        self._write(pcm)
+
+    def _write(self, pcm: bytes) -> None:
+        """Пересэмпл под частоту устройства и запись блоками по 20 мс."""
         if self._sr != PLAY_SR:
             x = np.frombuffer(pcm, dtype=np.int16).reshape(-1, 2).astype(np.float32)
             n = int(len(x) * self._sr / PLAY_SR)
@@ -281,6 +300,17 @@ class OutputPlayer:
             step = 960 * 4
             for i in range(0, len(pcm), step):
                 self._stream.write(pcm[i:i + step])
+
+    # ------------------------------------------------------------ потоковая фраза
+    def begin_stream(self, first_peak: float) -> None:
+        """Зафиксировать усиление на всю фразу по уровню её первого куска."""
+        gain = self.volume
+        if self.target_db is not None and first_peak > 1e-4:
+            gain *= min(self.max_gain, (10.0 ** (self.target_db / 20.0)) / first_peak)
+        self._stream_gain = gain
+
+    def end_stream(self) -> None:
+        self._stream_gain = None
 
     def stop(self) -> None:
         if self._stream is not None:

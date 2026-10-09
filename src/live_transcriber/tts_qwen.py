@@ -91,6 +91,10 @@ class QwenCloneTTS:
         self.last_audio_s = 0.0
         self.last_rtf = 0.0          # время синтеза / длительность звука; >1 = медленнее реального времени
         self.last_wasted_s = 0.0     # сколько сгенерированной тишины срезали (модель не поставила конец фразы)
+        # Потоковый синтез: кодек-шагов в куске (12 шагов = 1 с звука). 6 ≈ полсекунды —
+        # компромисс между «заговорил быстрее» и «успеваем сгенерировать следующий кусок»
+        self.stream_chunk = 6
+        self.first_chunk_ms = 0.0    # через сколько зазвучал первый кусок (ради чего всё и затевалось)
 
     def load(self) -> bool:
         p = Path(self.ref_audio)
@@ -175,6 +179,48 @@ class QwenCloneTTS:
         verdict = " — МЕДЛЕННЕЕ реального времени" if self.last_rtf > 1.0 else ""
         return (f"синтез {self.last_ms / 1000:.1f}с на {self.last_audio_s:.1f}с звука "
                 f"(RTF {self.last_rtf:.2f}{verdict}, рантайм {self.engine or '?'}){extra}")
+
+    @property
+    def can_stream(self) -> bool:
+        """Потоковый синтез есть только у быстрого рантайма (faster-qwen3-tts)."""
+        return self.engine == "faster" and hasattr(self._model, "generate_voice_clone_streaming")
+
+    def synth_stream(self, text: str):
+        """Отдаёт PCM кусками по мере генерации, не дожидаясь конца фразы.
+
+        Обычный synth() считает фразу целиком и только потом возвращает звук: на длинной реплике
+        это три секунды тишины в канале. Здесь первый кусок готов примерно через полсекунды,
+        остальное догоняет, пока он играет.
+
+        Хвостовую тишину тут не срезаем — в потоке конца фразы ещё не видно. Это цена задержки.
+        """
+        text = text.strip()
+        if not text or self._model is None:
+            return
+        max_tokens = int(min(1200, 12 * (len(text) / 5 + 1.5)))
+        t0 = time.perf_counter()
+        self.first_chunk_ms, total = 0.0, 0.0
+        try:
+            with self._lock:
+                for wav, sr, _timing in self._model.generate_voice_clone_streaming(
+                        text=text, language=self.lang, ref_audio=self.ref_audio,
+                        ref_text=self.ref_text, xvec_only=not self.ref_text,
+                        do_sample=True, temperature=0.8, top_p=0.9, repetition_penalty=1.1,
+                        max_new_tokens=max_tokens, chunk_size=self.stream_chunk):
+                    x = np.asarray(wav, dtype=np.float32).reshape(-1)
+                    if not x.size:
+                        continue
+                    total += x.size / float(sr)
+                    if self.first_chunk_ms <= 0.0:
+                        self.first_chunk_ms = (time.perf_counter() - t0) * 1000.0
+                    yield float_to_discord_pcm(x, int(sr))
+            self.last_ms = (time.perf_counter() - t0) * 1000.0
+            self.last_audio_s = total
+            self.last_rtf = (self.last_ms / 1000.0 / total) if total else 0.0
+            self.last_wasted_s = 0.0
+            self.last_error = ""
+        except Exception as e:  # noqa: BLE001
+            self.last_error = f"Qwen3-TTS (поток): {e}"
 
     def synth(self, text: str) -> bytes:
         text = text.strip()

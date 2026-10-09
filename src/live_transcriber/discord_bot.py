@@ -428,6 +428,56 @@ class VoiceTranslator:
             self._on_status(f"ОЗВУЧКА ОСТАНОВИЛАСЬ: {type(e).__name__}: {e}")
             self._on_debug(traceback.format_exc())
 
+    def _stream_speech(self, text: str, t0: float) -> bool:
+        """Играть фразу кусками, пока она ещё синтезируется. False = этот путь не применим.
+
+        Обычный путь ждёт всю фразу: на длинной реплике это три секунды тишины в канале.
+        Здесь звук уходит в микрофон, как только набрался буфер, а остальное догоняет.
+
+        Буфер нужен обязательно: если играть первый же кусок, при просадке видеокарты (а рядом
+        идёт игра) генерация не успеет за воспроизведением и фраза будет заикаться.
+        """
+        d = self.cfg.discord
+        tts, player = self._tts, self.player
+        if not (d.tts_streaming and player is not None and tts is not None and getattr(tts, "can_stream", False)):
+            return False
+
+        tts.stream_chunk = max(2, int(d.tts_stream_chunk))
+        need = max(0.0, float(d.tts_prebuffer_s)) * 48000 * 4     # байт на prebuffer_s звука
+        buf, played, started = bytearray(), 0.0, False
+        try:
+            for chunk in tts.synth_stream(text):
+                buf += chunk
+                if not started and len(buf) < need:
+                    continue
+                if not started:
+                    started = True
+                    peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
+                    player.begin_stream(peak)     # уровень фразы — по первому куску, дальше держим
+                    if self.debug:
+                        wait = time.perf_counter() - t0
+                        self._on_status(f"· поток: заговорил через {wait:.1f}с "
+                                        f"(первый кусок {getattr(tts, 'first_chunk_ms', 0):.0f} мс)")
+                played += len(buf) / (48000 * 4)
+                self.play_local(bytes(buf))
+                buf = bytearray()
+            if buf:
+                if not started:
+                    peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
+                    player.begin_stream(peak)
+                played += len(buf) / (48000 * 4)
+                self.play_local(bytes(buf))
+        finally:
+            player.end_stream()
+
+        if not played:
+            self._on_status(f"озвучка не удалась: {tts.last_error or 'поток пуст'}")
+            return True
+        if self.debug:
+            dt = time.perf_counter() - t0
+            self._on_status(f"· синтез потоком {dt:.1f}с → {played:.1f}с звука, RTF {dt / played:.2f}")
+        return True
+
     def _speak_loop(self, io) -> None:
         while not self._stop.is_set():
             item = self._speak_q.get()
@@ -436,6 +486,8 @@ class VoiceTranslator:
             if isinstance(item, str):
                 # Синтез здесь, а не в worker: медленный TTS не должен задерживать распознавание следующих фраз
                 t0 = time.perf_counter()
+                if self._stream_speech(item, t0):
+                    continue
                 pcm = self._tts.synth(item) if self._tts is not None else b""
                 if not pcm:
                     self._on_status(f"озвучка не удалась: {self._tts.last_error if self._tts else 'нет TTS'}")

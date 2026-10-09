@@ -1,0 +1,162 @@
+"""Тест потокового синтеза: клон начинает говорить, не дожидаясь конца фразы.
+
+Без модели и без звуковой карты — синтез и устройство подменены. Проверяем ровно те места,
+где потоковый путь может незаметно сломаться:
+1. буфер перед стартом — без него при просадке видеокарты фраза заикается;
+2. весь звук доходит до устройства, ничего не теряется на последнем куске;
+3. усиление внутри фразы ПОСТОЯННО (иначе голос «дышит» посреди реплики);
+4. выключенный режим и рантайм без стриминга откатываются на обычный синтез.
+
+Запуск: python test_tts_stream.py
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import sys
+import threading
+import types
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).parent
+sys.path.insert(0, str(ROOT / "src"))
+
+SR_BYTES = 48000 * 4          # байт на секунду звука (48 кГц, стерео, int16)
+
+
+def stub(name, **attrs):
+    m = types.ModuleType(name)
+    m.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    sys.modules[name] = m
+    return m
+
+
+def load_bot():
+    stub("torch", hub=types.SimpleNamespace(load=lambda *a, **k: (None, None)),
+         cuda=types.SimpleNamespace(is_available=lambda: False))
+    stub("faster_whisper", WhisperModel=object)
+    stub("tkinter", Tk=object, Toplevel=object, Label=object, StringVar=object)
+    stub("tkinter.font")
+    sys.modules["tkinter"].font = sys.modules["tkinter.font"]
+    import live_transcriber.discord_bot as bot
+    return bot
+
+
+class FakeTTS:
+    """Отдаёт куски по 0.25 с: первый тихий, остальные громкие — как реальная фраза."""
+
+    def __init__(self, chunks=4, can_stream=True):
+        self.chunks, self._can = chunks, can_stream
+        self.stream_chunk = 6
+        self.first_chunk_ms = 42.0
+        self.last_error = ""
+        self.calls_plain = 0
+
+    @property
+    def can_stream(self):
+        return self._can
+
+    def synth_stream(self, text):
+        for i in range(self.chunks):
+            level = 0.08 if i == 0 else 0.5          # начало тише — проверяем фиксацию усиления
+            n = int(0.25 * 48000)
+            mono = np.full(n, int(32767 * level), dtype=np.int16)
+            yield np.repeat(mono, 2).tobytes()
+
+    def synth(self, text):
+        self.calls_plain += 1
+        return np.repeat(np.full(48000, 1000, dtype=np.int16), 2).tobytes()
+
+
+def make_player():
+    from live_transcriber.local_audio import OutputPlayer, PLAY_SR
+    p = OutputPlayer.__new__(OutputPlayer)
+    p.volume, p.target_db, p.max_gain, p._sr = 1.0, -3.0, 20.0, PLAY_SR
+    p.peak_db, p.last_gain, p.clipped, p._stream_gain = -120.0, 1.0, False, None
+    p._lock = threading.Lock()
+    p.written = []
+    p._stream = type("S", (), {"write": lambda self, b: p.written.append(b)})()
+    return p
+
+
+def make_vt(bot, tts, player, streaming=True):
+    from live_transcriber.config import load_config
+    cfg = load_config(str(ROOT / "config-discord.yaml"))
+    cfg.discord.tts_streaming = streaming
+    cfg.discord.tts_prebuffer_s = 0.6
+    vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+    vt.cfg, vt._tts, vt.player = cfg, tts, player
+    vt.debug = False
+    vt._on_status = lambda *a: None
+    vt._on_debug = lambda *a: None
+    vt.play_local = player.play
+    return vt
+
+
+def main() -> int:
+    bot = load_bot()
+    import time
+    bad = 0
+
+    # --- 1. буфер и целостность звука
+    tts, player = FakeTTS(chunks=4), make_player()
+    vt = make_vt(bot, tts, player)
+    gains = []
+    orig_play = player.play
+
+    def spy(pcm):
+        orig_play(pcm)
+        gains.append(player.last_gain)
+
+    vt.play_local = spy
+    handled = vt._stream_speech("テスト", time.perf_counter())
+
+    played_s = sum(len(b) for b in player.written) / SR_BYTES
+    ok_handled = handled is True
+    ok_total = abs(played_s - 1.0) < 0.01          # 4 куска по 0.25 с
+    ok_first = len(gains) >= 1 and len(player.written) > 0
+    print(f"{'OK  ' if ok_handled else 'FAIL'} потоковый путь сработал (вернул {handled})")
+    print(f"{'OK  ' if ok_total else 'FAIL'} доиграли всю фразу: {played_s:.2f} с (ждём 1.00)")
+    bad += (not ok_handled) + (not ok_total) + (not ok_first)
+
+    # --- 2. усиление внутри фразы не меняется
+    ok_steady = len(set(round(g, 3) for g in gains)) == 1
+    print(f"{'OK  ' if ok_steady else 'FAIL'} усиление постоянно внутри фразы: {[round(g, 2) for g in gains]}")
+    bad += not ok_steady
+
+    # --- 3. буфер: до 0.6 с звука играть не начинаем
+    tts2, player2 = FakeTTS(chunks=4), make_player()
+    vt2 = make_vt(bot, tts2, player2)
+    sizes = []
+    vt2.play_local = lambda pcm: (sizes.append(len(pcm) / SR_BYTES), player2.play(pcm))
+    vt2._stream_speech("テスト", time.perf_counter())
+    ok_prebuf = bool(sizes) and sizes[0] >= 0.6 - 1e-6
+    print(f"{'OK  ' if ok_prebuf else 'FAIL'} первый выход после буфера: {sizes[0] if sizes else 0:.2f} с (ждём ≥0.60)")
+    bad += not ok_prebuf
+
+    # --- 4. после фразы потоковый режим плеера снят
+    ok_ended = player2._stream_gain is None
+    print(f"{'OK  ' if ok_ended else 'FAIL'} режим потока закрыт после фразы")
+    bad += not ok_ended
+
+    # --- 5. откаты
+    tts3, player3 = FakeTTS(chunks=2), make_player()
+    vt3 = make_vt(bot, tts3, player3, streaming=False)
+    ok_off = vt3._stream_speech("テスト", time.perf_counter()) is False
+    tts4, player4 = FakeTTS(chunks=2, can_stream=False), make_player()
+    vt4 = make_vt(bot, tts4, player4, streaming=True)
+    ok_nostream = vt4._stream_speech("テスト", time.perf_counter()) is False
+    print(f"{'OK  ' if ok_off else 'FAIL'} выключенный режим уходит на обычный синтез")
+    print(f"{'OK  ' if ok_nostream else 'FAIL'} рантайм без стриминга уходит на обычный синтез")
+    bad += (not ok_off) + (not ok_nostream)
+
+    print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
