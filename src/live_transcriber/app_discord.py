@@ -235,7 +235,12 @@ class DiscordApp:
                         if entry.translation:
                             self._append(f"    {entry.text}", "peer_src")
                     else:
-                        self._append(entry.translation or entry.text, "peer")
+                        # Номер голоса (разные собеседники в общем потоке Discord) показываем,
+                        # иначе метка от диаризации никуда не доходит: в панели было видно
+                        # только текст, и две реплики разных людей выглядели как речь одного
+                        num = entry.speaker.split(":")[-1] if ":" in (entry.speaker or "") else ""
+                        head = f"[{num}] " if num else ""
+                        self._append(head + (entry.translation or entry.text), "peer")
                         if entry.translation:
                             self._append(f"    {entry.text}", "peer_src")
                 elif kind == "stopped":
