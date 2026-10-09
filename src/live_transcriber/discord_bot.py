@@ -456,7 +456,8 @@ class VoiceTranslator:
                     # съедала воспроизведение — поймано тестом сразу после добавления
                     p = getattr(self, "player", None)
                     gain = getattr(p, "last_gain", 1.0)
-                    lvl = f", пик {p.peak_db:.0f} дБ → x{gain:.1f}" if p is not None and gain != 1.0 else ""
+                    cut = " (подрезано до потолка)" if getattr(p, "clipped", False) else ""
+                    lvl = f", пик {p.peak_db:.0f} дБ → x{gain:.1f}{cut}" if p is not None and gain != 1.0 else ""
                     self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с{lvl}")
                 try:
                     self.play_local(pcm)
