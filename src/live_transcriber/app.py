@@ -466,6 +466,7 @@ class App:
         self.overlay = None
         if cfg.overlay.enabled:
             self.overlay = SubtitleOverlay(
+                badge_text=cfg.overlay.badge_text, badge_color=cfg.overlay.badge_color,
                 lines=cfg.overlay.lines, font_size=cfg.overlay.font_size, font=cfg.overlay.font,
                 show_original=cfg.overlay.show_original, fade_s=cfg.overlay.fade_s,
                 position=cfg.overlay.position, margin_px=cfg.overlay.margin_px,

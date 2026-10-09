@@ -905,7 +905,8 @@ def main() -> None:
     overlay = None
     if cfg.overlay.enabled and not a.no_overlay:
         o = cfg.overlay
-        overlay = SubtitleOverlay(lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
+        overlay = SubtitleOverlay(badge_text=o.badge_text, badge_color=o.badge_color,
+                                  lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
                                   fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
                                   width_ratio=o.width_ratio)
     from .dpi import enable_dpi_awareness

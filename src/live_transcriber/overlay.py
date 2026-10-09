@@ -37,6 +37,7 @@ class SubtitleOverlay:
                  show_original: bool = True, fade_s: float = 8.0,
                  position: str = "bottom", margin_px: int = 80,
                  width_ratio: float = 0.8, state_file: str | None = STATE_FILE,
+                 badge_text: str = "субтитры", badge_color: str = "#c8ff4d",
                  master=None):
         """
         master — окно tkinter приложения. Если задано, оверлей создаётся как Toplevel
@@ -51,6 +52,10 @@ class SubtitleOverlay:
         self.fade_s = fade_s
         self.position = position
         self.margin_px = margin_px
+        # Метка в углу: когда запущено несколько переводчиков сразу, одинаковые зелёные плашки
+        # не различить — какая из них чья. Цвет и подпись задаются на каждый экземпляр
+        self.badge_text = badge_text
+        self.badge_color = badge_color
         self.width_ratio = width_ratio
         self.state_path = Path(state_file) if state_file else None
 
@@ -224,7 +229,8 @@ class SubtitleOverlay:
         # Метка-индикатор: оверлей без реплик полностью прозрачен, и не понять, включён ли он и где стоит.
         # Маленькая плашка всегда видна, пока окно показано; за неё же можно таскать окно.
         self._badge_font = tkfont.Font(family=self.font, size=11)
-        self._badge = tk.Label(root, text="● субтитры", font=self._badge_font, fg="#c8ff4d", bg=_BG, padx=6, pady=1)
+        self._badge = tk.Label(root, text=f"● {self.badge_text}", font=self._badge_font,
+                               fg=self.badge_color, bg=_BG, padx=6, pady=1)
         self._badge.place(relx=1.0, rely=1.0 if self.position == "bottom" else 0.0,
                           anchor="se" if self.position == "bottom" else "ne", x=-4, y=-2 if self.position == "bottom" else 2)
         self._bind_mouse(self._badge)
