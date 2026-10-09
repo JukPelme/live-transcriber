@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import threading
 import urllib.request
 from pathlib import Path
@@ -42,6 +43,37 @@ N_MELS = 128
 LOG_GUARD = 2.0 ** -24
 SUBSAMPLING = 8     # 8 мел-кадров = 1 кадр энкодера (80 мс)
 MAX_SPEAKERS = 8
+
+
+def _add_cuda_dll_dirs() -> None:
+    """Windows: показать onnxruntime, где лежат cudnn и cublas.
+
+    onnxruntime-gpu ищет их в PATH, а у нас они приехали внутрь пакета torch (torch\\lib)
+    или пакетов nvidia-*. Не найдя, он НЕ падает, а молча откатывается на процессор —
+    и fp16-модель начинает считаться эмуляцией, то есть медленнее любого другого варианта.
+    Поймано у клиента 09.10: «Диаризация: fp16 на CPU» при живом CUDAExecutionProvider.
+    """
+    if sys.platform != "win32" or not hasattr(os, "add_dll_directory"):
+        return
+    seen: list[Path] = []
+    try:
+        import torch  # noqa: F401
+        seen.append(Path(torch.__file__).parent / "lib")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import site
+        for root in {*site.getsitepackages(), site.getusersitepackages()}:
+            nv = Path(root) / "nvidia"
+            if nv.is_dir():
+                seen.extend(p for p in nv.glob("*/bin") if p.is_dir())
+    except Exception:  # noqa: BLE001
+        pass
+    for d in seen:
+        try:
+            os.add_dll_directory(str(d))
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _cache_dir() -> Path:
@@ -149,6 +181,7 @@ class NemotronDiarizer:
         return dst
 
     def load(self) -> None:
+        _add_cuda_dll_dirs()
         import onnxruntime as ort
 
         have_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
@@ -170,9 +203,26 @@ class NemotronDiarizer:
         so = ort.SessionOptions()
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self._sess = ort.InferenceSession(str(path), so, providers=providers)
-        used = self._sess.get_providers()[0].replace("ExecutionProvider", "")
-        self.resolved = f"{variant} на {used} ({mb} МБ)"
+        used = self._sess.get_providers()[0]
+
+        # Просили видеокарту, а получили процессор: CUDA-провайдер есть в списке, но не завёлся
+        # (не нашлись cudnn/cublas). Оставлять fp16 на процессоре нельзя — он там эмулируется
+        # и считает медленнее int8 втрое. Молча пересаживаемся и говорим, что случилось
+        if variant == "fp16" and used == "CPUExecutionProvider":
+            self._log("Диаризация: CUDA не завелась (onnxruntime не нашёл cudnn/cublas), "
+                      "беру int8 для процессора. Проверь, что стоит onnxruntime-gpu, а не onnxruntime")
+            graph, data, mb = VARIANTS["int8"]
+            variant = "int8"
+            self._download(data)
+            path = self._download(graph)
+            self._sess = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+            used = self._sess.get_providers()[0]
+
+        self.resolved = f"{variant} на {used.replace('ExecutionProvider', '')} ({mb} МБ)"
         self._log(f"Диаризация: Nemotron-3, {self.resolved}")
+        if used == "CPUExecutionProvider":
+            self._log("ВНИМАНИЕ: различение голосов на процессоре считает больше секунды на реплику — "
+                      "в живом разговоре это заметно. Выключается discord.peer_diarization: false")
 
     # -------------------------------------------------------------- работа
     def reset(self) -> None:

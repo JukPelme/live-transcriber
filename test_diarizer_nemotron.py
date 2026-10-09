@@ -26,7 +26,7 @@ ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from live_transcriber.diarizer_nemotron import (  # noqa: E402
-    MAX_SPEAKERS, SUBSAMPLING, NemotronDiarizer, _slaney_mel_filters, log_mel,
+    MAX_SPEAKERS, SUBSAMPLING, NemotronDiarizer, _add_cuda_dll_dirs, _slaney_mel_filters, log_mel,
 )
 
 
@@ -56,7 +56,19 @@ def check_mel() -> int:
 
     ok_empty = log_mel(np.zeros(0, dtype=np.float32)).shape == (0, 128)
     print(f"{'OK  ' if ok_empty else 'FAIL'} пустой вход не роняет препроцессор")
-    return bad + (not ok_empty)
+    bad += not ok_empty
+
+    # Поиск библиотек CUDA зовётся при каждой загрузке модели и обязан молчать на любой системе.
+    # Отдельная проверка потому, что опечатка здесь (забытый import) видна только на Windows
+    # у клиента: тесты модель не грузят, а компилятор необъявленное имя не ловит
+    try:
+        _add_cuda_dll_dirs()
+        ok_dll = True
+        note = "отработал без ошибок"
+    except Exception as e:  # noqa: BLE001
+        ok_dll, note = False, f"{type(e).__name__}: {e}"
+    print(f"{'OK  ' if ok_dll else 'FAIL'} поиск библиотек CUDA: {note}")
+    return bad + (not ok_dll)
 
 
 class FakeSession:
