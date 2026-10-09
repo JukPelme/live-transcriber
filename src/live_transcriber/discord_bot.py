@@ -740,10 +740,11 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
     d = cfg.discord
     player = None
     if d.speak:
-        player = OutputPlayer(d.local_tts_out)
+        player = OutputPlayer(d.local_tts_out, volume=d.tts_volume)
         player.start()
         vt.play_local = player.play
-        vt._on_status(f"Озвучка идёт в устройство: {player.device_name}")
+        vol = f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else ""
+        vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
     peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
     peer.start()
     vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")

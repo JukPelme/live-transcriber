@@ -191,6 +191,9 @@ class DiscordConfig:
     tts_speaker: int = 13
     tts_speaker_name: str = "青山龍星"
     tts_speed: float = 1.1
+    # Громкость клона в канале: 1.0 = как синтезировано, 2.0 = вдвое громче, 0.5 = тише.
+    # Собеседник слышит тебя ровно так — своей регулировки у него нет
+    tts_volume: float = 1.0
 
 
 @dataclass

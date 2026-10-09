@@ -206,9 +206,13 @@ class InputCapture:
 class OutputPlayer:
     """Играет PCM int16 48 кГц стерео в устройство вывода (виртуальный микрофон). Блокирующий play()."""
 
-    def __init__(self, device: str):
+    def __init__(self, device: str, volume: float = 1.0):
         self.device_sub = device
         self.device_name = ""
+        # Громкость клона в канале. Синтез выдаёт свой уровень, и он не обязан совпадать
+        # с тем, как слышно остальных: 1.0 = как есть, 2.0 = вдвое громче, 0.5 = тише
+        self.volume = float(volume) if volume > 0 else 1.0
+        self.peak_db = -120.0
         self._lock = threading.Lock()
         self._pa = None
         self._stream = None
@@ -239,6 +243,13 @@ class OutputPlayer:
     def play(self, pcm: bytes) -> None:
         if not pcm or self._stream is None:
             return
+        if self.volume != 1.0:
+            # Умножаем во float и обрезаем по краям: в int16 переполнение даёт не громкость,
+            # а треск — тихие места станут щелчками, и собеседник услышит искажённый голос
+            x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) * self.volume
+            pcm = np.clip(x, -32768, 32767).astype(np.int16).tobytes()
+        peak = float(np.abs(np.frombuffer(pcm, dtype=np.int16)).max()) / 32768.0
+        self.peak_db = 20 * float(np.log10(peak)) if peak > 1e-6 else -120.0
         if self._sr != PLAY_SR:
             x = np.frombuffer(pcm, dtype=np.int16).reshape(-1, 2).astype(np.float32)
             n = int(len(x) * self._sr / PLAY_SR)
