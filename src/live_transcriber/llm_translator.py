@@ -43,6 +43,11 @@ SYSTEM_TEMPLATE = """Ты синхронный переводчик живого
 /no_think"""
 
 THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+# Метка озвученного чата живёт только в ответе. В контекст следующих запросов её не пишем:
+# модель продолжала узор — на стриме 09.10 после шести меток подряд ставила [Чат] на 94% реплик,
+# без них — на 2%, и 39 из 40 реплик самой стримерши за четыре минуты ушли в «чат».
+# По той же причине реплику с меткой не кэшируем: тот же текст в другой раз скажет стримерша
+CHAT_TAG_RE = re.compile(r"^\s*\[Чат\]\s*")
 LAUGH_RE = re.compile(r"(?<![A-Za-z0-9\s])[wｗ]+(?=[、。！？!?\s]|$)")
 
 
@@ -186,8 +191,8 @@ class LLMTranslator:
         self.avg_latency_s += (dt - self.avg_latency_s) / self._n
         if out:
             with self._lock:
-                self._history.append((text, out))
-                if ckey:
+                self._history.append((text, CHAT_TAG_RE.sub("", out)))
+                if ckey and not CHAT_TAG_RE.match(out):
                     self._cache[ckey] = out
                     while len(self._cache) > self.cache_max_items:
                         self._cache.popitem(last=False)

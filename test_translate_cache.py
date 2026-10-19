@@ -95,6 +95,26 @@ def main() -> int:
     print(f"{'OK  ' if ok else 'FAIL'} глоссарий в запросе: '{t.requests[-1]}'")
     bad += not ok
 
+    # 8. Метка [Чат] не прилипает. Стрим 09.10: с метками в контексте модель продолжала узор —
+    # 39 из 40 реплик стримерши за четыре минуты ушли в «чат». Ответ метку сохраняет,
+    # контекст следующих запросов — нет, и в кэш такая реплика не попадает
+    t = make()
+    seen = []
+
+    def chat_request(messages, max_tokens):
+        seen.append([m["content"] for m in messages if m["role"] == "assistant"])
+        return "[Чат] милашка" if messages[-1]["content"] == "かわいい" else "ja:" + messages[-1]["content"]
+
+    t._request = chat_request
+    first = t.translate("かわいい")
+    t.translate("つぎ")
+    again = t.translate("かわいい")
+    ok = (first == "[Чат] милашка" and seen[1] == ["милашка"] and len(seen) == 3
+          and again == "[Чат] милашка" and "[Чат]" not in " ".join(seen[2]))
+    print(f"{'OK  ' if ok else 'FAIL'} [Чат]: в ответе есть, в контексте нет {seen[1]}, "
+          f"повтор спрошен заново ({len(seen)} запроса, ждём 3)")
+    bad += not ok
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 
