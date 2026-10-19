@@ -85,9 +85,12 @@ class FakeSession:
         self.seen.append({"mel": feats.shape[1], "cache": cached.shape[1], "mask": mask.shape[1]})
         n_mel = feats.shape[1]
         enc = math.ceil(n_mel / SUBSAMPLING)
-        logits = np.full((1, n_mel, MAX_SPEAKERS), -10.0, dtype=np.float32)
+        # Как настоящая модель: выход покрывает и память (cached), и сам кусок
+        total = (cached.shape[1] + enc) * SUBSAMPLING
+        logits = np.full((1, total, MAX_SPEAKERS), -10.0, dtype=np.float32)
+        start = cached.shape[1] * SUBSAMPLING
         for spk, share in self.shares.items():
-            logits[0, : int(n_mel * share), spk] = 10.0      # sigmoid(10) ≈ 1
+            logits[0, start:start + int(n_mel * share), spk] = 10.0     # sigmoid(10) ≈ 1
         return logits, np.zeros((1, enc, 512), dtype=np.float32), np.zeros(512, dtype=np.float32)
 
     def get_providers(self):
@@ -96,7 +99,7 @@ class FakeSession:
 
 def check_inference() -> int:
     bad = 0
-    d = NemotronDiarizer(cache_frames=20)
+    d = NemotronDiarizer()
     d._sess = FakeSession({2: 0.8, 5: 0.3})          # голос 2 говорит больше голоса 5
     audio = np.zeros(16000, dtype=np.float32)
 
@@ -112,14 +115,18 @@ def check_inference() -> int:
           f"мел-кадров было {seen['mel']})")
     bad += not ok_mask
 
-    for _ in range(6):
+    # Память ограничена: сколько ни говори, вход модели не растёт выше кэш + очередь
+    for _ in range(80):
         d.speakers(audio)
-    ok_cache = d._cache.shape[1] == 20
-    print(f"{'OK  ' if ok_cache else 'FAIL'} кэш голосов обрезан до {d._cache.shape[1]} кадров (ждём 20)")
+    mem = d._mem
+    limit = mem.speaker_cache_length + mem.fifo_length
+    ok_cache = mem.embeds().shape[1] <= limit and mem.compressed
+    print(f"{'OK  ' if ok_cache else 'FAIL'} память ограничена: {mem.embeds().shape[1]} кадров "
+          f"(не больше {limit}), сжатие сработало={mem.compressed}")
     bad += not ok_cache
 
     d.reset()
-    ok_reset = d._cache.shape[1] == 0
+    ok_reset = d._mem.embeds().shape[1] == 0
     print(f"{'OK  ' if ok_reset else 'FAIL'} reset() забывает голоса")
     bad += not ok_reset
 
@@ -129,6 +136,59 @@ def check_inference() -> int:
     ok_silence = order2 == []
     print(f"{'OK  ' if ok_silence else 'FAIL'} тишина: голосов не найдено ({order2})")
     return bad + (not ok_silence)
+
+
+def check_speaker_memory() -> int:
+    """Главное свойство памяти: давно молчавший голос не вытесняется другими.
+
+    Первая версия держала только последние ~15 с, и вернувшийся собеседник получал чужой
+    номер — на записи с четырьмя голосами совпадение с офлайн-эталоном было 46%. С кэшем
+    по голосам — 86%. Здесь то же свойство на синтетике, без модели.
+    """
+    from live_transcriber.diarizer_nemotron import SpeakerCache
+
+    bad = 0
+    mem = SpeakerCache()
+    dim, n_spk = mem.dim, mem.num_speakers
+
+    def push(speaker: int, frames: int):
+        # «Идеальная модель»: эмбеддинг голоса k — это вектор из чисел k+1, тишина — нули.
+        # Как и настоящая, она на каждом шаге заново оценивает ВСЕ кадры входа: память + новый кусок
+        chunk = np.full((frames, dim), speaker + 1.0, dtype=np.float32)
+        tags = np.concatenate([mem.embeds()[0, :, 0], chunk[:, 0]])
+        probs = np.zeros((tags.size, n_spk), dtype=np.float32)
+        for spk in range(n_spk):
+            probs[np.isclose(tags, spk + 1.0), spk] = 0.95
+        mem.update(chunk, probs, np.zeros(dim, dtype=np.float32))
+
+    # Голос 0 говорит 10 с, потом голос 1 говорит 60 с подряд (12.5 кадра энкодера в секунду)
+    push(0, 125)
+    for _ in range(12):
+        push(1, 62)
+
+    kept0 = int(np.isclose(mem.cache[:, 0], 1.0).sum())
+    kept1 = int(np.isclose(mem.cache[:, 0], 2.0).sum())
+    ok_kept = kept0 > 0 and mem.compressed
+    print(f"{'OK  ' if ok_kept else 'FAIL'} молчавший минуту голос остался в памяти: "
+          f"{kept0} кадров (у говорящего {kept1}), сжатие={mem.compressed}")
+    bad += not ok_kept
+
+    ok_size = mem.cache.shape[0] <= mem.speaker_cache_length and mem.fifo.shape[0] <= mem.fifo_length
+    print(f"{'OK  ' if ok_size else 'FAIL'} размеры: кэш {mem.cache.shape[0]} ≤ {mem.speaker_cache_length}, "
+          f"очередь {mem.fifo.shape[0]} ≤ {mem.fifo_length}")
+    bad += not ok_size
+
+    # В сжатом кэше кадры сгруппированы по голосам: сначала все кадры голоса 0, потом голоса 1
+    tags = mem.cache[:, 0]
+    speech = tags[(tags == 1.0) | (tags == 2.0)]
+    ok_group = speech.size > 0 and np.all(np.diff(speech) >= 0)
+    print(f"{'OK  ' if ok_group else 'FAIL'} кадры в кэше сгруппированы по голосам в порядке появления")
+    bad += not ok_group
+
+    mem.reset()
+    ok_reset = mem.embeds().shape[1] == 0 and not mem.compressed
+    print(f"{'OK  ' if ok_reset else 'FAIL'} reset() очищает и кэш, и очередь")
+    return bad + (not ok_reset)
 
 
 def check_label() -> int:
@@ -187,7 +247,7 @@ def check_label() -> int:
 
 
 def main() -> int:
-    bad = check_mel() + check_inference() + check_label()
+    bad = check_mel() + check_inference() + check_speaker_memory() + check_label()
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 

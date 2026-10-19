@@ -149,21 +149,138 @@ def log_mel(audio: np.ndarray) -> np.ndarray:
     return np.log(mel + LOG_GUARD).astype(np.float32)
 
 
+# ------------------------------------------------------------------ память на голоса
+class SpeakerCache:
+    """Arrival-Order Speaker Cache + очередь свежих кадров — перенос на numpy из transformers
+    (Nemotron3DiarizationSpeakerCache), параметры из streaming_config модели.
+
+    Зачем так сложно. Модель нумерует голоса по порядку появления В ТОМ, ЧТО ей показали.
+    Первая версия кормила ей просто последние ~15 с: стоило собеседнику помолчать дольше,
+    его кадры уходили из памяти, и при возвращении он получал чужой номер. На записи с четырьмя
+    голосами это давало совпадение с офлайн-эталоном меньше чем в половине окон.
+
+    Здесь как у NVIDIA: свежие кадры живут в очереди (fifo), а вытесненные из неё не теряются,
+    а сжимаются в «кэш голосов» — по несколько самых характерных кадров на КАЖДОГО говорящего,
+    сгруппированных по голосам в порядке появления. Молчавший минуту человек остаётся в кэше.
+    """
+
+    def __init__(self, speaker_cache_length: int = 264, fifo_length: int = 264,
+                 update_period: int = 222, silence_frames: int = 1,
+                 score_threshold: float = 0.25, latest_frames_boost: float = 0.05,
+                 min_positive_rate: float = 0.5, strong_boost_rate: float = 0.75,
+                 weak_boost_rate: float = 1.5, num_speakers: int = MAX_SPEAKERS, dim: int = 512):
+        self.speaker_cache_length = speaker_cache_length
+        self.fifo_length = fifo_length
+        self.update_period = update_period
+        self.silence_frames = silence_frames
+        self.score_threshold = score_threshold
+        self.latest_frames_boost = latest_frames_boost
+        self.num_speakers = num_speakers
+        self.dim = dim
+        # Бюджет кэша на одного говорящего за вычетом слотов тишины, и сколько кадров
+        # из этого бюджета получают надбавку при сжатии — как в оригинале
+        budget = speaker_cache_length // num_speakers - silence_frames
+        self.min_positive = math.floor(budget * min_positive_rate)
+        self.n_strong = math.floor(budget * strong_boost_rate)
+        self.n_weak = math.floor(budget * weak_boost_rate)
+        self.reset()
+
+    def reset(self) -> None:
+        self.cache = np.zeros((0, self.dim), dtype=np.float32)
+        self.cache_probs = np.zeros((0, self.num_speakers), dtype=np.float32)
+        self.fifo = np.zeros((0, self.dim), dtype=np.float32)
+        self.compressed = False
+
+    def embeds(self) -> np.ndarray:
+        """Что подать модели в cached_embeds: кэш голосов, затем очередь."""
+        return np.concatenate([self.cache, self.fifo], axis=0)[None, ...]
+
+    def update(self, chunk_embeds: np.ndarray, probs: np.ndarray, silence_embeds: np.ndarray) -> None:
+        """Добавить обработанный кусок.
+
+        chunk_embeds — [кадры куска, dim] из выхода модели; probs — вероятности голосов на
+        частоте энкодера для ВСЕГО входа шага: кэш, очередь, кусок.
+        """
+        n_cache = self.cache.shape[0]
+        fifo = np.concatenate([self.fifo, chunk_embeds], axis=0)
+        n_pop = 0
+        if fifo.shape[0] > self.fifo_length:
+            # Очередь переполнилась: выталкиваем не меньше update_period старых кадров разом
+            n_pop = min(max(self.update_period, fifo.shape[0] - self.fifo_length), fifo.shape[0])
+        if n_pop:
+            fifo_probs = probs[n_cache:n_cache + fifo.shape[0]]
+            # Несжатый кэш — это просто старые кадры по порядку, их вероятности этот шаг
+            # пересчитал заново. Сжатый перемешан, и верны только сохранённые вместе с ним
+            stored = self.cache_probs if self.compressed else probs[:n_cache]
+            cache = np.concatenate([self.cache, fifo[:n_pop]], axis=0)
+            cache_probs = np.concatenate([stored, fifo_probs[:n_pop]], axis=0)
+            fifo = fifo[n_pop:]
+            if cache.shape[0] > self.speaker_cache_length:
+                cache, cache_probs = self._compress(cache, cache_probs, silence_embeds)
+                self.compressed = True
+            self.cache, self.cache_probs = cache, cache_probs
+        self.fifo = fifo
+
+    # ---------------------------------------------------------------- сжатие
+    def _frame_scores(self, probs: np.ndarray) -> np.ndarray:
+        """Насколько кадр характерен для своего голоса: [кадры, голоса], −inf = не брать."""
+        thr = self.score_threshold
+        log_p = np.log(np.maximum(probs, thr))
+        log_c = np.log(np.maximum(1.0 - probs, thr))
+        scores = log_p - log_c + log_c.sum(axis=-1, keepdims=True) - math.log(0.5)
+        is_speech = probs > 0.5
+        scores = np.where(is_speech, scores, -np.inf)
+        is_pos = scores > 0
+        enough = is_pos.sum(axis=0, keepdims=True) >= self.min_positive
+        return np.where(~is_pos & is_speech & enough, -np.inf, scores)
+
+    @staticmethod
+    def _boost(scores: np.ndarray, k: int, boost: float) -> np.ndarray:
+        """Надбавка k лучшим кадрам КАЖДОГО голоса — чтобы у всех был свой минимум мест."""
+        k = min(k, scores.shape[0])
+        if k <= 0:
+            return scores
+        out = scores.copy()
+        top = np.argpartition(-scores, k - 1, axis=0)[:k]          # [k, голоса]
+        cols = np.broadcast_to(np.arange(scores.shape[1]), top.shape)
+        out[top, cols] += boost
+        return out
+
+    def _compress(self, embeds: np.ndarray, probs: np.ndarray, silence: np.ndarray):
+        """Оставить speaker_cache_length самых характерных кадров, по голосам и по порядку."""
+        n, s = probs.shape
+        scores = self._frame_scores(probs)
+        scores[self.speaker_cache_length:] += self.latest_frames_boost   # только что вытесненные
+        scores = self._boost(scores, self.n_strong, -2.0 * math.log(0.5))
+        scores = self._boost(scores, self.n_weak, -math.log(0.5))
+        # Слоты тишины на каждого говорящего: +inf, всегда попадают в отбор
+        scores = np.concatenate([scores, np.full((self.silence_frames, s), np.inf)], axis=0)
+        embeds = np.concatenate([embeds, np.asarray(silence, dtype=np.float32).reshape(1, -1)], axis=0)
+        probs = np.concatenate([probs, np.zeros((1, s), dtype=probs.dtype)], axis=0)
+
+        n_scored = n + self.silence_frames
+        sentinel = n_scored * s
+        flat = scores.T.reshape(-1)                  # сначала голос, потом кадр — отсюда группировка
+        top = np.argpartition(-flat, self.speaker_cache_length - 1)[:self.speaker_cache_length]
+        top = np.where(np.isneginf(flat[top]), sentinel, top)
+        top = np.sort(top)
+        frames = np.where(top == sentinel, n, np.minimum(top % n_scored, n))
+        return embeds[frames], probs[frames]
+
+
 # ------------------------------------------------------------------ модель
 class NemotronDiarizer:
     """Стриминговая диаризация с памятью на голоса между репликами."""
 
     def __init__(self, variant: str = "auto", provider: str = "auto",
-                 threshold: float = 0.5, cache_frames: int = 188, log=None):
+                 threshold: float = 0.5, log=None):
         self.variant = variant
         self.provider = provider
         self.threshold = threshold
-        # Сколько кадров энкодера (80 мс) помним о прошлых голосах. 188 ≈ 15 с речи —
-        # хватает, чтобы узнать человека, и не раздувает вход каждого вызова
-        self.cache_frames = cache_frames
         self._log = log or (lambda s: None)
         self._sess = None
-        self._cache = np.zeros((1, 0, 512), dtype=np.float32)
+        # Память на голоса между репликами: очередь свежих кадров + сжатый кэш по говорящим
+        self._mem = SpeakerCache()
         self._lock = threading.Lock()
         self.last_ms = 0.0
         self.calls = 0
@@ -257,7 +374,7 @@ class NemotronDiarizer:
     def reset(self) -> None:
         """Забыть голоса — например, когда собеседники в канале сменились."""
         with self._lock:
-            self._cache = np.zeros((1, 0, 512), dtype=np.float32)
+            self._mem.reset()
 
     def speakers(self, audio: np.ndarray) -> tuple[list[int], np.ndarray]:
         """Кто говорил в этом куске.
@@ -270,27 +387,36 @@ class NemotronDiarizer:
         if self._sess is None:
             self.load()
         feats = log_mel(audio)
-        if feats.shape[0] < SUBSAMPLING:
+        n_mel = feats.shape[0]
+        if n_mel < SUBSAMPLING:
             return [], np.zeros((0, MAX_SPEAKERS), dtype=np.float32)
+        # Добиваем до кратного 8 кадрами ТИШИНЫ (лог-мел нулевого звука): тогда выход ровно
+        # ложится на кадры энкодера, и вероятности для памяти не съезжают на кадр
+        pad = (-n_mel) % SUBSAMPLING
+        if pad:
+            feats = np.concatenate([feats, np.full((pad, N_MELS), math.log(LOG_GUARD), np.float32)])
+        enc = feats.shape[0] // SUBSAMPLING
 
         with self._lock:
-            cache = self._cache
-            enc_frames = math.ceil(feats.shape[0] / SUBSAMPLING)
-            mask = np.ones((1, enc_frames + cache.shape[1]), dtype=np.int64)
+            cached = self._mem.embeds()
+            n_cached = cached.shape[1]
+            mask = np.ones((1, n_cached + enc), dtype=np.int64)
             t0 = time.perf_counter()
-            logits, chunk_embeds, _ = self._sess.run(
+            logits, chunk_embeds, silence = self._sess.run(
                 None,
                 {"input_features": feats[None, ...],
-                 "cached_embeds": cache,
+                 "cached_embeds": cached,
                  "attention_mask": mask},
             )
             self.last_ms = (time.perf_counter() - t0) * 1000.0
             self.calls += 1
-            # Кэш голосов: держим последние cache_frames кадров, иначе вход растёт без предела
-            self._cache = np.concatenate([cache, chunk_embeds], axis=1)[:, -self.cache_frames:, :]
+            probs = 1.0 / (1.0 + np.exp(-logits[0]))                       # [мел-кадры всего входа, 8]
+            enc_probs = probs[:(n_cached + enc) * SUBSAMPLING].reshape(n_cached + enc, SUBSAMPLING, -1).mean(axis=1)
+            self._mem.update(chunk_embeds[0], enc_probs, silence)
 
-        probs = 1.0 / (1.0 + np.exp(-logits[0]))          # sigmoid, [кадры, 8]
-        active = probs[-feats.shape[0]:] if probs.shape[0] > feats.shape[0] else probs
+        # Для подписи — только кадры этой реплики, без памяти и без добивки тишиной
+        start = n_cached * SUBSAMPLING
+        active = probs[start:start + n_mel]
         share = (active > self.threshold).mean(axis=0)     # доля кадров, где голос активен
         order = [int(i) for i in np.argsort(-share) if share[i] > 0.05]
         return order, active
