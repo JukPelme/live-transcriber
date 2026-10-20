@@ -116,7 +116,10 @@ class WhisperTranscriber:
             language=lang,
             beam_size=self.beam_size,
             vad_filter=False,
-            word_timestamps=True,
+            # Пословные метки времени — отдельный проход выравнивания на каждой фразе, а сами
+            # метки нигде дальше не используются (WordInfo только собирается). Текст от них не
+            # зависит: его даёт тот же поиск по лучу. Выключено ради задержки
+            word_timestamps=False,
             initial_prompt=self._build_prompt(),
         )
 
