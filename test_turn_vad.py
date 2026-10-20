@@ -154,8 +154,90 @@ def main() -> int:
           f"сегмента нет")
     bad += not ok
 
+    bad += check_drafts()
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
+
+
+def drive(pattern, answer=False, silence_s=0.8, check_s=0.25):
+    """Гоняем звук по сценарию [(речь?, секунды), ...] с черновиками. События — в порядке появления:
+    ("draft", t, сегмент) / ("cancel", t, None) / ("final", t, сегмент), t — секунды от начала."""
+    frames = [is_speech for is_speech, sec in pattern for _ in range(int(sec * SR / CHUNK))]
+    FAKE["m"] = FakeSilero([0.9 if s else 0.0 for s in frames])
+    events = []
+    clock = {"i": 0}
+    turn = StubTurn(answer) if answer is not None else None
+    vad = VAD.SileroVAD(threshold=0.2, min_speech_s=0.3, silence_s=silence_s,
+                        soft_cut_s=0.0, soft_cut_prob=0.7, max_speech_s=0.0,
+                        sample_rate=SR, turn_detector=turn, turn_check_silence_s=check_s,
+                        speculate_silence_s=check_s,
+                        on_tentative=lambda seg: events.append(
+                            ("draft" if seg is not None else "cancel", clock["i"] * CHUNK / SR, seg)))
+    tone = np.sin(np.arange(CHUNK) * 0.1).astype(np.float32) * 0.3
+    quiet = np.zeros(CHUNK, dtype=np.float32)
+    for i, s in enumerate(frames):
+        clock["i"] = i + 1
+        seg = vad.process_frame(tone if s else quiet)
+        if seg is not None:
+            events.append(("final", (i + 1) * CHUNK / SR, seg))
+    return events
+
+
+def check_drafts() -> int:
+    """Черновик для спекулятивного старта: отдаётся на короткой паузе, совпадает с итогом до сэмпла,
+    отменяется при продолжении речи и не появляется, когда детектор закрыл фразу сам."""
+    bad = 0
+    kinds = lambda ev: [k for k, _, _ in ev]
+
+    # 1. Детектор сомневается: черновик на ~0.25 с паузы, итог на ~0.8 с, звук один и тот же
+    ev = drive([(True, 1.0), (False, 1.5)], answer=False)
+    ok = kinds(ev) == ["draft", "final"]
+    print(f"{'OK  ' if ok else 'FAIL'} черновик до итога: события {kinds(ev)} (ждём draft, final)")
+    bad += not ok
+    if ok:
+        (_, t_d, d), (_, t_f, f) = ev
+        lead = t_f - t_d
+        ok = 0.5 <= lead <= 0.6
+        print(f"{'OK  ' if ok else 'FAIL'} черновик раньше итога на {lead:.2f} с (ждём ~0.55)")
+        bad += not ok
+        ok = np.array_equal(d.audio, f.audio) and d.start_time == f.start_time and d.end_time == f.end_time
+        print(f"{'OK  ' if ok else 'FAIL'} звук черновика и итога совпал до сэмпла "
+              f"({len(d.audio)} и {len(f.audio)} сэмплов)")
+        bad += not ok
+
+    # 2. Детектор уверен: фраза закрыта сразу, черновик не нужен
+    ev = drive([(True, 1.0), (False, 1.5)], answer=True)
+    ok = kinds(ev) == ["final"]
+    print(f"{'OK  ' if ok else 'FAIL'} детектор закрыл фразу сам: события {kinds(ev)} (ждём только final)")
+    bad += not ok
+
+    # 3. Пауза, черновик, но человек договорил: отмена, новый черновик на новой паузе, итог = новый
+    ev = drive([(True, 1.0), (False, 0.4), (True, 0.5), (False, 1.5)], answer=False)
+    ok = kinds(ev) == ["draft", "cancel", "draft", "final"]
+    print(f"{'OK  ' if ok else 'FAIL'} договорил после паузы: события {kinds(ev)} "
+          f"(ждём draft, cancel, draft, final)")
+    bad += not ok
+    if ok:
+        first, second, final = ev[0][2], ev[2][2], ev[3][2]
+        ok = len(first.audio) < len(final.audio) and np.array_equal(second.audio, final.audio)
+        print(f"{'OK  ' if ok else 'FAIL'} старый черновик короче итога ({len(first.audio)} < {len(final.audio)}), "
+              f"новый совпал с итогом")
+        bad += not ok
+
+    # 4. Без детектора черновик тоже работает: остаток паузы ждём всё равно
+    ev = drive([(True, 1.0), (False, 1.5)], answer=None)
+    ok = kinds(ev) == ["draft", "final"]
+    print(f"{'OK  ' if ok else 'FAIL'} без детектора: события {kinds(ev)} (ждём draft, final)")
+    bad += not ok
+
+    # 5. Обрывок короче min_speech_s: ни черновика, ни итога. (Два обрывка с паузой 0.3 с между
+    # ними — уже одна фраза: внутренняя пауза входит в сегмент, и он проходит по длине)
+    ev = drive([(True, 0.2), (False, 1.5)], answer=False)
+    ok = ev == []
+    print(f"{'OK  ' if ok else 'FAIL'} обрывок 0.2 с: событий {kinds(ev) or 'нет'} (ждём нет)")
+    bad += not ok
+    return bad
 
 
 if __name__ == "__main__":

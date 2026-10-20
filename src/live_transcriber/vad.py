@@ -31,13 +31,19 @@ class SileroVAD:
        turn_check_silence_s спрашиваем модель, закончена ли фраза. «Да» — режем сразу, не
        дожидаясь silence_s. «Нет» — досиживаем silence_s, как в п.1. Детектор только
        укорачивает ожидание и никогда не удлиняет; при его отказе (None) всё как было.
+    5. Черновик (если передан on_tentative): на паузе speculate_silence_s, когда сегмент ещё
+       не закрыт, отдаём в on_tentative сегмент, каким он БУДЕТ, если речь не продолжится.
+       Хвост тишины режется и у черновика, и у итогового сегмента, поэтому звук совпадает
+       до сэмпла — по нему можно заранее запустить распознавание. Речь продолжилась —
+       on_tentative(None): черновик устарел. Сегментацию черновик не меняет.
     """
 
     def __init__(self, threshold: float = 0.5, min_speech_s: float = 0.3,
                  silence_s: float = 0.6, soft_cut_s: float = 5.0,
                  soft_cut_prob: float = 0.7, max_speech_s: float = 15.0,
                  sample_rate: int = 16000, turn_detector=None,
-                 turn_check_silence_s: float = 0.25):
+                 turn_check_silence_s: float = 0.25,
+                 speculate_silence_s: float = 0.0, on_tentative=None):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
@@ -67,6 +73,11 @@ class SileroVAD:
         # его ответ не изменится, а каждый вызов — это десятки миллисекунд в этом же потоке
         self._turn_asked: bool = False
         self.turn_cuts: int = 0
+        # Черновик (п.5 выше): 0 — на этой паузе ещё не смотрели, 1 — смотрели, отдавать нечего
+        # (обрывок короче min_speech_s), 2 — отдан, при продолжении речи его надо отменить
+        self.speculate_silence_s = float(speculate_silence_s or 0.0)
+        self.on_tentative = on_tentative
+        self._draft_state: int = 0
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -76,6 +87,7 @@ class SileroVAD:
         self._total_samples = 0
         self._low_prob_samples = 0
         self._turn_asked = False
+        self._draft_state = 0
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
@@ -105,6 +117,10 @@ class SileroVAD:
                 self._silence_samples = 0
                 # Речь продолжилась — на следующей паузе детектор спросим заново
                 self._turn_asked = False
+                # ...а отданный черновик устарел: итоговый сегмент будет длиннее
+                if self._draft_state == 2 and self.on_tentative is not None:
+                    self.on_tentative(None)
+                self._draft_state = 0
 
                 # Мягкая разрезка: prob выше threshold, но ниже soft_cut_prob
                 if prob < self.soft_cut_prob:
@@ -149,6 +165,15 @@ class SileroVAD:
                                 if segment is not None:
                                     return segment
 
+                    # Черновик: фраза не закрыта (детектор сказал «не закончено» или его нет),
+                    # остаток паузы всё равно ждать — пусть распознавание начнётся уже сейчас
+                    if (self.on_tentative is not None and self._draft_state == 0
+                            and 0 < self.speculate_silence_s <= silence_now < self.silence_s):
+                        draft = self._peek_segment()
+                        self._draft_state = 2 if draft is not None else 1
+                        if draft is not None:
+                            self.on_tentative(draft)
+
                     if silence_now >= self.silence_s:
                         # Пауза достаточно длинная — сегмент готов
                         segment = self._finalize_segment()
@@ -165,21 +190,36 @@ class SileroVAD:
             return self._finalize_segment()
         return None
 
-    def _finalize_segment(self) -> Optional[SpeechSegment]:
-        """Собирает буфер в SpeechSegment и сбрасывает состояние."""
-        if not self._speech_buffer:
+    def _peek_segment(self) -> Optional[SpeechSegment]:
+        """Сегмент из текущего буфера без сброса состояния. Его же отдаёт _finalize_segment:
+        один код на черновик и итог — гарантия, что звук у них совпадает до сэмпла."""
+        if not self._speech_buffer or self._speech_start is None:
             return None
-
         audio = np.concatenate(self._speech_buffer)
-        duration = len(audio) / self.sample_rate
 
         # Отрезаем trailing silence
         trim_samples = self._silence_samples
         if trim_samples > 0 and trim_samples < len(audio):
             audio = audio[:-trim_samples]
 
+        # Фильтр коротких сегментов
+        if len(audio) / self.sample_rate < self.min_speech_s:
+            return None
+
         start = self._speech_start
-        end = start + len(audio) / self.sample_rate
+        return SpeechSegment(
+            audio=audio,
+            start_time=start,
+            end_time=start + len(audio) / self.sample_rate,
+            sample_rate=self.sample_rate,
+        )
+
+    def _finalize_segment(self) -> Optional[SpeechSegment]:
+        """Собирает буфер в SpeechSegment и сбрасывает состояние."""
+        if not self._speech_buffer:
+            return None
+
+        segment = self._peek_segment()
 
         # Сброс
         self._speech_buffer.clear()
@@ -187,18 +227,9 @@ class SileroVAD:
         self._silence_samples = 0
         self._low_prob_samples = 0
         self._turn_asked = False
+        self._draft_state = 0
         self._model.reset_states()
-
-        # Фильтр коротких сегментов
-        if len(audio) / self.sample_rate < self.min_speech_s:
-            return None
-
-        return SpeechSegment(
-            audio=audio,
-            start_time=start,
-            end_time=end,
-            sample_rate=self.sample_rate,
-        )
+        return segment
 
     def _split_for_vad(self, frame: np.ndarray) -> list[np.ndarray]:
         """Разбивает фрейм на чанки по 512 сэмплов для Silero."""
