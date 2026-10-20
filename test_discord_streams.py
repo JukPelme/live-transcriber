@@ -106,6 +106,8 @@ def main() -> int:
     bad += check_turn_note(bot, cfg)
     bad += check_mine_beam(bot, cfg)
     bad += check_speaker_without_discord(bot)
+    bad += check_speculate_wiring(bot, cfg)
+    bad += check_speculation(bot, cfg)
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
@@ -221,6 +223,171 @@ def check_speaker_without_discord(bot) -> int:
             sys.modules.pop("discord", None)
         else:
             sys.modules["discord"] = saved
+
+
+def check_speculate_wiring(bot, cfg) -> int:
+    """Черновики заводим только своей речи, которую озвучиваем, и только при speculate: true."""
+    got = []
+    cb = lambda st, seg: got.append((st, seg))
+    bad = 0
+
+    FakeVAD.made.clear()
+    st = bot._UserStream(cfg, bot.LOCAL_ME_ID, "я", "ru", turn_detector=object(), on_tentative=cb)
+    kw = FakeVAD.made[-1]
+    ok = callable(kw.get("on_tentative")) and kw.get("speculate_silence_s") == cfg.vad.turn_check_silence_s
+    if ok:
+        kw["on_tentative"]("SEG")
+        ok = got == [(st, "SEG")]
+    print(f"{'OK  ' if ok else 'FAIL'} своя речь: черновик на паузе {kw.get('speculate_silence_s')} с, "
+          f"колбэк получает свой поток")
+    bad += not ok
+
+    bot._UserStream(cfg, bot.LOCAL_PEER_ID, "собеседник", "ja", turn_detector=object(), on_tentative=cb)
+    kw = FakeVAD.made[-1]
+    ok = kw.get("on_tentative") is None and not kw.get("speculate_silence_s")
+    print(f"{'OK  ' if ok else 'FAIL'} собеседник: без черновиков")
+    bad += not ok
+
+    cfg.discord.speculate = False
+    try:
+        bot._UserStream(cfg, bot.LOCAL_ME_ID, "я", "ru", turn_detector=object(), on_tentative=cb)
+        ok = FakeVAD.made[-1].get("on_tentative") is None
+    finally:
+        cfg.discord.speculate = True
+    print(f"{'OK  ' if ok else 'FAIL'} speculate: false — черновиков нет")
+    return bad + (not ok)
+
+
+class FakeASR:
+    """Расшифровщик с тем же фильтром эха, что у настоящего: текст целиком внутри прошлого — выкинуть."""
+
+    def __init__(self, text):
+        self.text, self.calls = text, 0
+        self.language, self.beam_size, self.initial_prompt = "ru", 3, None
+        self._last_text = ""
+
+    def transcribe(self, audio, sample_rate, start_time, end_time):
+        self.calls += 1
+        if self._last_text and self.text in self._last_text:
+            self._last_text = ""
+            return None
+        self._last_text = self.text
+        return types.SimpleNamespace(text=self.text, confidence=-0.3, start_time=start_time,
+                                     end_time=end_time, language="ru")
+
+
+class FakeJa:
+    def __init__(self, fail_draft=False):
+        self.calls, self.remembered = [], []
+        self.cache_hits, self.last_error, self.fail_draft = 0, "", fail_draft
+
+    def translate(self, text, commit=True):
+        self.calls.append((text, commit))
+        return "" if (self.fail_draft and not commit) else "ja:" + text
+
+    def remember(self, text, out):
+        self.remembered.append((text, out))
+
+
+def check_speculation(bot, cfg) -> int:
+    """Спекулятивный старт: черновик считается заранее и подменяет работу итога, только если звук тот же.
+
+    Главная ловушка — фильтр эха расшифровщика. Запомни он черновик «Иду.», а человек после паузы
+    лишь кашлянет: итоговое «Иду.» целиком внутри прошлого текста и ушло бы в мусор молча."""
+    import queue
+    import threading
+
+    def make_vt(asr, ja):
+        vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+        vt.cfg, vt.debug = cfg, True
+        log = []
+        vt._on_status = vt._on_debug = log.append
+        vt._q, vt._speak_q = queue.Queue(), queue.Queue()
+        vt._spec, vt._spec_lock = {}, threading.Lock()
+        vt.spec_drafts = vt.spec_used = 0
+        vt._transcriber, vt._to_ja = asr, ja
+        vt._output = vt._overlay = None
+        vt._tts = object()
+        vt._warned_quiet = vt._warned_slow = True
+        return vt, log
+
+    def drain(vt):
+        while not vt._q.empty():
+            vt._process(vt._q.get_nowait())
+
+    def spoken(vt):
+        out = []
+        while not vt._speak_q.empty():
+            out.append(vt._speak_q.get_nowait())
+        return out
+
+    st = types.SimpleNamespace(user_id=bot.LOCAL_ME_ID, name="я", lang="ru")
+    tone = (np.sin(np.arange(16000) * 0.05) * 0.3).astype(np.float32)
+    seg = lambda n, start=5.0: bot.SpeechSegment(audio=tone[:n].copy(), start_time=start,
+                                                 end_time=start + n / 16000)
+    final_job = lambda s: bot.UserJob(st.user_id, st.name, st.lang, s)
+    bad = 0
+
+    # 1. Не договорил: черновик посчитан заранее, итог берёт готовое — без второго whisper и запроса
+    asr, ja = FakeASR("Иду на точку."), FakeJa()
+    vt, log = make_vt(asr, ja)
+    vt._on_tentative(st, seg(16000))
+    drain(vt)
+    ok_pre = (asr.calls == 1 and ja.calls == [("Иду на точку.", False)] and not spoken(vt)
+              and asr._last_text == "")
+    vt._q.put(final_job(seg(16000)))
+    drain(vt)
+    said = spoken(vt)
+    ok = (ok_pre and asr.calls == 1 and len(ja.calls) == 1 and said == ["ja:Иду на точку."]
+          and ja.remembered == [("Иду на точку.", "ja:Иду на точку.")] and asr._last_text == "Иду на точку."
+          and any("черновик пригодился" in str(m) for m in log))
+    print(f"{'OK  ' if ok else 'FAIL'} черновик подтвердился: whisper {asr.calls}, перевод {len(ja.calls)} "
+          f"(ждём по 1), в контекст после подтверждения, озвучено {said}")
+    bad += not ok
+
+    # 2. Договорил после паузы (кашлянул): черновик выброшен, итог распознан заново и НЕ съеден фильтром эха
+    asr, ja = FakeASR("Иду."), FakeJa()
+    vt, _ = make_vt(asr, ja)
+    vt._on_tentative(st, seg(8000))
+    drain(vt)
+    vt._on_tentative(st, None)
+    vt._q.put(final_job(seg(16000)))
+    drain(vt)
+    said = spoken(vt)
+    ok = asr.calls == 2 and said == ["ja:Иду."] and ja.calls[-1] == ("Иду.", True) and ja.remembered == []
+    print(f"{'OK  ' if ok else 'FAIL'} договорил после паузы: итог распознан заново и озвучен {said} "
+          f"(фильтр эха не съел), черновик в контекст не попал")
+    bad += not ok
+
+    # 3. Договорил раньше, чем черновик дошёл до whisper — его и не считаем
+    asr, ja = FakeASR("Иду."), FakeJa()
+    vt, _ = make_vt(asr, ja)
+    vt._on_tentative(st, seg(8000))
+    vt._on_tentative(st, None)
+    drain(vt)
+    ok = asr.calls == 0 and ja.calls == []
+    print(f"{'OK  ' if ok else 'FAIL'} устаревший черновик в очереди пропущен (whisper {asr.calls}, ждём 0)")
+    bad += not ok
+
+    # 4. Перевод черновика не удался (сеть мигнула) — на итоге переводим ещё раз, как обычно
+    asr, ja = FakeASR("Прикрой."), FakeJa(fail_draft=True)
+    vt, _ = make_vt(asr, ja)
+    vt._on_tentative(st, seg(16000))
+    drain(vt)
+    vt._q.put(final_job(seg(16000)))
+    drain(vt)
+    said = spoken(vt)
+    ok = asr.calls == 1 and ja.calls == [("Прикрой.", False), ("Прикрой.", True)] and said == ["ja:Прикрой."]
+    print(f"{'OK  ' if ok else 'FAIL'} перевод черновика не удался: повтор на итоге, озвучено {said}")
+    bad += not ok
+
+    # 5. Тишину черновиком не считаем — итог отсеется тем же порогом
+    asr, ja = FakeASR("…"), FakeJa()
+    vt, _ = make_vt(asr, ja)
+    vt._on_tentative(st, bot.SpeechSegment(audio=np.zeros(16000, dtype=np.float32), start_time=1.0, end_time=2.0))
+    ok = vt._q.empty() and vt.spec_drafts == 0 and not vt._spec
+    print(f"{'OK  ' if ok else 'FAIL'} тихий черновик не берём")
+    return bad + (not ok)
 
 
 if __name__ == "__main__":

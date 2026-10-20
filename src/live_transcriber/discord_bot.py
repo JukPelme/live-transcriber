@@ -18,7 +18,7 @@ import queue
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
@@ -35,6 +35,18 @@ TARGET_SR = 16000
 FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Silero VAD
 LOCAL_PEER_ID = -1     # локальный режим: «собеседник» = всё, что играет Discord
 LOCAL_ME_ID = -2       # локальный режим: мой микрофон
+SILENCE_DB = -50.0     # тише — не распознаём: щелчок или уведомление, whisper на них сочиняет слова
+
+
+def _rms_db(audio) -> float:
+    a = np.asarray(audio, dtype=np.float32)
+    return 20 * np.log10(float(np.sqrt((a * a).mean())) + 1e-9) if a.size else -120.0
+
+
+def _seg_key(seg: SpeechSegment) -> tuple:
+    """Опознать фразу: черновик и итог совпадают по началу и длине (их собирает один vad._peek_segment)."""
+    return (seg.start_time, len(seg.audio))
+
 
 def _boost_thread(thread) -> None:
     """Windows: поднять приоритет потока-плеера discord.py. Он должен слать кадр каждые 20 мс,
@@ -103,12 +115,27 @@ class UserJob:
     name: str
     lang: str
     segment: SpeechSegment
+    speculative: bool = False      # черновик фразы: посчитать заранее, но не выдавать (_speculate)
+    queued_at: float = field(default_factory=time.perf_counter)
+
+
+@dataclass
+class _MineDraft:
+    """Своя фраза после whisper и ru→ja — посчитанная по итоговому сегменту или заранее, по черновику."""
+    res: object = None             # TranscriptionResult; None — whisper ничего не услышал
+    ja: str = ""
+    t_asr: float = 0.0
+    t_tr: float = 0.0
+    cached: bool = False
+    t_start: float = 0.0
+    asr_state: object = None       # память расшифровщика (_last_text) сразу после этого прогона
 
 
 class _UserStream:
     """Буфер + свой VAD на одного участника."""
 
-    def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str, turn_detector=None):
+    def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str, turn_detector=None,
+                 on_tentative=None):
         self.user_id, self.name, self.lang = user_id, name, lang
         # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…».
         # Со Smart Turn этот запас перестаёт стоить задержки: детектор закрывает фразу раньше,
@@ -122,12 +149,19 @@ class _UserStream:
         # лишние my_silence_s. На чужой речи выигрыша нет (пауза и так 0.5 с), а ошибка детектора
         # дробит фразу на огрызки, после которых whisper досочиняет слова из подсказки.
         # Поймано вживую на стриме 08.10: поток «Куро-сан…», «Айтем…» вместо реплик
+        # Черновик фразы (спекулятивный старт) — тоже только своей речи, которую озвучиваем: после
+        # паузы turn_check_silence_s ждём ещё до my_silence_s, и это время whisper с переводом
+        # могут уже работать (VoiceTranslator._on_tentative). У собеседника пауза и так короткая
+        speculate = (mine and on_tentative is not None and cfg.discord.speak
+                     and getattr(cfg.discord, "speculate", False))
         self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=min_speech_s,
                              silence_s=silence_s, soft_cut_s=cfg.vad.soft_cut_s,
                              soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
                              sample_rate=TARGET_SR,
                              turn_detector=turn_detector if mine else None,
-                             turn_check_silence_s=cfg.vad.turn_check_silence_s)
+                             turn_check_silence_s=cfg.vad.turn_check_silence_s,
+                             speculate_silence_s=cfg.vad.turn_check_silence_s if speculate else 0.0,
+                             on_tentative=(lambda seg: on_tentative(self, seg)) if speculate else None)
         self._buf = np.zeros(0, dtype=np.float32)
         self.last_audio = time.time()
 
@@ -206,6 +240,11 @@ class VoiceTranslator:
         self.player = None
         # Различение голосов собеседников в общем потоке (локальный режим). None = выключено
         self._diar = None
+        # Спекулятивный старт своей речи: черновики фраз по user_id (см. _on_tentative)
+        self._spec: dict[int, dict] = {}
+        self._spec_lock = threading.Lock()
+        self.spec_drafts = 0      # черновиков отдано в распознавание
+        self.spec_used = 0        # из них подтвердилось и пошло в озвучку
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -327,7 +366,7 @@ class VoiceTranslator:
                 st = self.streams.get(user_id)
                 if st is None:
                     st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id),
-                                     turn_detector=self._turn)
+                                     turn_detector=self._turn, on_tentative=self._on_tentative)
                     self.streams[user_id] = st
                     self._on_status(f"Слушаю {name} ({st.lang})")
                 segs = st.feed_f32(f32) if f32 is not None else st.feed(pcm)
@@ -381,11 +420,34 @@ class VoiceTranslator:
         return (f", smart-turn p={self._turn.last_prob:.2f} {self._turn.last_ms:.0f}мс"
                 f" (досрочно {st.vad.turn_cuts})")
 
+    def _on_tentative(self, st: "_UserStream", seg: Optional[SpeechSegment]) -> None:
+        """Черновик своей фразы от VAD (seg) или его отмена (None — речь продолжилась).
+
+        Зачем. На короткой паузе Smart Turn не всегда уверен, что фраза закончена, и тогда
+        фраза ждёт до my_silence_s (0.8 с), а распознавание всё это время простаивает. Теперь
+        whisper и перевод стартуют по черновику сразу. Договорил — результат выбрасываем,
+        не договорил — он готов к моменту, когда пауза истечёт: до ~0.55 с на фразе.
+        Качество то же: звук черновика и итога совпадает до сэмпла (vad._peek_segment),
+        платим только лишним запросом перевода на ложных паузах.
+        Зовётся из потока приёма звука под self._lock — здесь только очередь, без работы.
+        """
+        with self._spec_lock:
+            if seg is None:
+                self._spec.pop(st.user_id, None)
+                return
+            if _rms_db(seg.audio) < SILENCE_DB:
+                return                      # итог отсеется в _enqueue тем же порогом
+            self._spec[st.user_id] = {"key": _seg_key(seg)}
+            self.spec_drafts += 1
+        try:
+            self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg, speculative=True))
+        except queue.Full:
+            pass                            # не беда: итог распознаем как обычно
+
     def _enqueue(self, st: _UserStream, seg: SpeechSegment) -> None:
         # Почти тишина (щелчок, звук уведомления) → whisper галлюцинирует словами из подсказки («アンチ、アンチ»)
-        a = np.asarray(seg.audio, dtype=np.float32)
-        rms_db = 20 * np.log10(float(np.sqrt((a * a).mean())) + 1e-9) if a.size else -120.0
-        if rms_db < -50.0:
+        rms_db = _rms_db(seg.audio)
+        if rms_db < SILENCE_DB:
             if self.debug:
                 self._on_debug(f"· сегмент {st.name}: {seg.end_time - seg.start_time:.1f}с — тишина ({rms_db:.0f} дБ), пропуск")
             return
@@ -570,7 +632,9 @@ class VoiceTranslator:
         except queue.Full:
             pass
 
-    def _process_mine(self, job: UserJob) -> None:
+    def _recognize_mine(self, job: UserJob, speculative: bool = False) -> _MineDraft:
+        """whisper + ru→ja для своей фразы. speculative — по черновику: пока фраза не
+        подтвердилась, не трогаем ни память расшифровщика, ни контекст переводчика."""
         seg = job.segment
         tr = self._transcriber
         tr.language = job.lang
@@ -583,6 +647,7 @@ class VoiceTranslator:
         want_beam = self.cfg.discord.mine_beam_size
         if saved_beam is not None and want_beam:
             tr.beam_size = want_beam
+        saved_last = getattr(tr, "_last_text", None)
         t0 = time.perf_counter()
         try:
             res = tr.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
@@ -592,20 +657,85 @@ class VoiceTranslator:
                 tr.initial_prompt = saved_prompt
             if saved_beam is not None and want_beam:
                 tr.beam_size = saved_beam
-        t_asr = time.perf_counter() - t0
+        draft = _MineDraft(t_asr=time.perf_counter() - t0, t_start=t0,
+                           asr_state=getattr(tr, "_last_text", None))
+        if speculative and saved_last is not None:
+            # Расшифровщик помнит прошлый текст и выкидывает новый, если тот в нём целиком
+            # (фильтр эха). Запомни он черновик «Иду.», а человек после паузы лишь кашлянет —
+            # итоговое «Иду.» ушло бы в мусор как повтор. Откатываем; состояние «после»
+            # применим, когда черновик подтвердится (_take_draft)
+            tr._last_text = saved_last
         if res is None or not res.text.strip():
+            return draft
+        draft.res = res
+        if self._to_ja is not None:
+            hits0 = self._to_ja.cache_hits
+            t1 = time.perf_counter()
+            draft.ja = self._to_ja.translate(res.text, commit=not speculative)
+            draft.t_tr = time.perf_counter() - t1
+            draft.cached = self._to_ja.cache_hits > hits0
+        return draft
+
+    def _speculate(self, job: UserJob) -> None:
+        """Посчитать черновик своей фразы, пока досиживается пауза. Ничего не выдаёт: результат
+        ждёт итоговый сегмент (_take_draft) и выбрасывается, если человек договорил."""
+        key = _seg_key(job.segment)
+        with self._spec_lock:
+            spec = self._spec.get(job.user_id)
+            if spec is None or spec.get("key") != key:
+                return                      # договорил, пока черновик стоял в очереди
+        draft = self._recognize_mine(job, speculative=True)
+        with self._spec_lock:
+            spec = self._spec.get(job.user_id)
+            if spec is not None and spec.get("key") == key:
+                spec["draft"] = draft
+
+    def _take_draft(self, job: UserJob) -> Optional[_MineDraft]:
+        """Готовый результат черновика этой фразы — если он есть и звук совпал с итогом."""
+        spec_map = getattr(self, "_spec", None)
+        if spec_map is None:
+            return None
+        with self._spec_lock:
+            spec = spec_map.pop(job.user_id, None)
+        if spec is None or spec.get("key") != _seg_key(job.segment) or "draft" not in spec:
+            return None
+        draft = spec["draft"]
+        tr = self._transcriber
+        if draft.asr_state is not None and hasattr(tr, "_last_text"):
+            tr._last_text = draft.asr_state      # как если бы распознали сейчас (см. _recognize_mine)
+        self.spec_used += 1
+        if self.debug:
+            # Без черновика работа началась бы с приходом итога: выигрыш — сколько её уже сделано
+            ahead = max(0.0, min(draft.t_asr + draft.t_tr, job.queued_at - draft.t_start))
+            self._on_status(f"· черновик пригодился: распознавание начато заранее, выиграно ~{ahead:.1f}с "
+                            f"(пригодилось {self.spec_used} из {self.spec_drafts})")
+        return draft
+
+    def _process_mine(self, job: UserJob) -> None:
+        seg = job.segment
+        draft = self._take_draft(job)
+        if draft is None:
+            draft = self._recognize_mine(job)
+        elif draft.res is not None and self._to_ja is not None:
+            if draft.ja:
+                # Фраза подтвердилась — перевод черновика становится частью контекста
+                self._to_ja.remember(draft.res.text, draft.ja)
+            else:
+                # Перевод черновика не удался (сеть мигнула) — ещё раз, уже как обычно
+                t1 = time.perf_counter()
+                draft.ja = self._to_ja.translate(draft.res.text)
+                draft.t_tr = time.perf_counter() - t1
+        res, ja = draft.res, draft.ja
+        if res is None:
             if self.debug:
                 self._on_debug(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
-        t1 = time.perf_counter()
-        hits0 = self._to_ja.cache_hits if self._to_ja else 0
-        ja = self._to_ja.translate(res.text) if self._to_ja else ""
-        self._warn_slow(time.perf_counter() - t1, "ru→ja")
+        self._warn_slow(draft.t_tr, "ru→ja")
         peak_db = _peak_db(seg.audio)
         if self.debug:
-            cached = " (из кэша)" if self._to_ja and self._to_ja.cache_hits > hits0 else ""
-            self._on_status(f"· whisper {t_asr:.1f}с (пик {peak_db:.0f} дБ, уверенность {res.confidence:.2f}), "
-                            f"перевод {time.perf_counter() - t1:.1f}с{cached}")
+            cached = " (из кэша)" if draft.cached else ""
+            self._on_status(f"· whisper {draft.t_asr:.1f}с (пик {peak_db:.0f} дБ, уверенность {res.confidence:.2f}), "
+                            f"перевод {draft.t_tr:.1f}с{cached}")
         # Тихий вход — главная причина подмены слов («купи слона» → «пишет слона»): модель
         # угадывает по огрызкам. Ниже −25 дБ на самой фразе это уже слышно, говорим один раз
         if peak_db < -25.0 and not self._warned_quiet:
@@ -631,6 +761,9 @@ class VoiceTranslator:
             self._on_status("очередь озвучки переполнена, фраза пропущена")
 
     def _process(self, job: UserJob) -> None:
+        if job.speculative:
+            self._speculate(job)
+            return
         d = self.cfg.discord
         if job.user_id == LOCAL_ME_ID or (job.user_id == d.my_user_id and d.my_user_id):
             if d.speak:
