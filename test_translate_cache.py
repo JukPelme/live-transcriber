@@ -115,6 +115,22 @@ def main() -> int:
           f"повтор спрошен заново ({len(seen)} запроса, ждём 3)")
     bad += not ok
 
+    # 9. Черновик (commit=False) в контекст не пишется — ни из сети, ни из кэша; remember() дописывает.
+    # Спекулятивный старт переводит фразу до того, как ясно, договорил ли человек: кусок «иду на»
+    # перед полной «иду на точку» сбивал бы контекст следующих переводов
+    t = make()
+    t.translate("иду на", commit=False)
+    ok_net = len(t._history) == 0 and len(t.requests) == 1
+    t.translate("иду на", commit=False)           # повтор короткой — из кэша, тоже без записи
+    ok_cache = len(t._history) == 0 and t.cache_hits == 1
+    t.remember("иду на точку ", "ja:иду на точку")
+    t.translate("прикрой")
+    ok_ctx = t._history[0] == ("иду на точку", "ja:иду на точку") and len(t._history) == 2
+    ok = ok_net and ok_cache and ok_ctx
+    print(f"{'OK  ' if ok else 'FAIL'} черновик: вне контекста (сеть {ok_net}, кэш {ok_cache}), "
+          f"после remember() в контексте {len(t._history)} пары (ждём 2)")
+    bad += not ok
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 

@@ -136,7 +136,13 @@ class LLMTranslator:
         return h
 
     # ------------------------------------------------------------ translate
-    def translate(self, text: str) -> str:
+    def translate(self, text: str, commit: bool = True) -> str:
+        """Перевод с контекстом прошлых реплик.
+
+        commit=False — перевести, но в контекст не записывать. Так считается черновик фразы,
+        которая ещё может продолжиться (спекулятивный старт в discord_bot): если человек
+        договорит, этот кусок в истории только мешал бы. Подтвердилась — remember().
+        """
         text = text.strip()
         if not text:
             return text
@@ -148,7 +154,8 @@ class LLMTranslator:
                     self._cache.move_to_end(ckey)
                     self.cache_hits += 1
                     # В историю всё равно пишем: иначе контекст порвётся на каждом повторе
-                    self._history.append((text, hit))
+                    if commit:
+                        self._history.append((text, hit))
             if hit is not None:
                 return hit
         messages = [{"role": "system", "content": self._system}]
@@ -191,12 +198,20 @@ class LLMTranslator:
         self.avg_latency_s += (dt - self.avg_latency_s) / self._n
         if out:
             with self._lock:
-                self._history.append((text, CHAT_TAG_RE.sub("", out)))
+                if commit:
+                    self._history.append((text, CHAT_TAG_RE.sub("", out)))
                 if ckey and not CHAT_TAG_RE.match(out):
                     self._cache[ckey] = out
                     while len(self._cache) > self.cache_max_items:
                         self._cache.popitem(last=False)
         return out
+
+    def remember(self, text: str, out: str) -> None:
+        """Записать в контекст пару, переведённую заранее с commit=False, когда фраза подтвердилась."""
+        text = text.strip()
+        if text and out:
+            with self._lock:
+                self._history.append((text, CHAT_TAG_RE.sub("", out)))
 
     def _cache_key(self, text: str) -> str:
         """Ключ кэша для короткой реплики или пустая строка, если кэшировать нельзя.
