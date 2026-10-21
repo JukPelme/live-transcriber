@@ -84,6 +84,9 @@ translation:
   device: "auto"
   compute_type: "float16"
   num_beams: 2
+  # Словарь игры: герои и объекты карты (glossaries/deadlock.yaml) — わらび стримит Deadlock.
+  # Стрим другой игры — поставь "" или имя другого файла из glossaries/
+  game: "deadlock"
   # Словарь: для llm идёт в промпт, для nllb подменяется в тексте до перевода
   glossary:
     "配信": "стрим"

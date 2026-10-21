@@ -146,6 +146,17 @@ class Pipeline:
             from .llm_translator import LLMTranslator
             self._print_status(f"Переводчик LLM: {cfg.translation.llm_base_url} "
                                f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
+            # Словарь игры (герои, объекты карты): только подсказка переводу, в whisper не идёт.
+            # Не загрузился — переводим без него, стрим из-за словаря не встаёт
+            game_ja_ru = ""
+            if getattr(cfg.translation, "game", ""):
+                from .game_terms import load_game_terms
+                try:
+                    game = load_game_terms(cfg.translation.game)
+                    game_ja_ru = game.ja_ru()
+                    self._print_status(f"Словарь игры: {game.name}, {len(game.entries)} названий")
+                except Exception as e:  # noqa: BLE001
+                    self._print_status(f"словарь игры не загрузился ({e}) — перевожу без него")
             self._translator = LLMTranslator(
                 base_url=cfg.translation.llm_base_url,
                 model=cfg.translation.llm_model,
@@ -155,6 +166,7 @@ class Pipeline:
                 glossary=cfg.translation.glossary,
                 domain=cfg.translation.domain,
                 names=cfg.transcription.initial_prompt,
+                game_terms=game_ja_ru,
                 context_lines=cfg.translation.llm_context_lines,
                 temperature=cfg.translation.llm_temperature,
                 timeout_s=cfg.translation.llm_timeout_s,

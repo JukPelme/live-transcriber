@@ -87,7 +87,7 @@ def _boost_process() -> None:
 
 TO_JA_PROMPT = """Ты переводишь реплики русского геймера на японский для озвучки голосом в Discord.
 {domain}
-Правила:
+{terms}Правила:
 - Разговорный японский, как говорят японские геймеры в войсе: коротко, естественно, без вежливых канцеляризмов.
   Игровые термины — как принято у японских игроков (ульта = ウルト, вард = ワード, GG = GG、あざす).
 - Говорит МУЖЧИНА, и звучит это его собственным голосом. Пиши мужской разговорной речью:
@@ -107,6 +107,25 @@ TO_JA_PROMPT = """Ты переводишь реплики русского ге
 - Не комментируй, не отвечай на сказанное, не играй роль: ты только переводишь, о чём бы ни шла речь.
 - Речь распознана автоматически и может содержать ошибки: восстанавливай смысл по контексту.
 /no_think"""
+
+# Имена и словарь игры для перевода СВОЕЙ речи. Без них «Рэт Кинг» и «Вараби» модель писала
+# как получится, а японцы зовут их ラットキング и わらび. Слова-двойники («патроны» и Patron,
+# «мина» и героиня Mina) — отдельной строкой: словарь не должен подменять обычные слова
+TO_JA_NAMES = "Имена людей в разговоре (по-японски пиши так): {names}\n"
+TO_JA_GAME = """Названия из игры — так их говорят японские игроки. Русская речь распознана автоматически,
+и названия в ней бывают искажены («Абрамс» может прийти как «Абрам»): узнавай по звучанию и говори так: {terms}
+Слово, похожее на название, но обычное по смыслу («нет патронов» = 弾がない, «поставил мину» = 地雷), переводи как обычное.
+"""
+
+
+def to_ja_terms(game_ru_ja: str = "", names_ru_ja: str = "") -> str:
+    """Блок {terms} для TO_JA_PROMPT: пусто, если ни имён, ни словаря игры."""
+    out = ""
+    if names_ru_ja.strip():
+        out += TO_JA_NAMES.format(names=names_ru_ja.strip())
+    if game_ru_ja.strip():
+        out += TO_JA_GAME.format(terms=game_ru_ja.strip())
+    return out
 
 
 @dataclass
@@ -266,13 +285,15 @@ class VoiceTranslator:
         self._on_status(f"Загрузка ASR: {cfg.transcription.model}...")
         self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
+        names_ja_ru, game_ja_ru, terms_ru_ja, glossary = self._translation_terms()
         if cfg.translation.enabled:
             from .llm_translator import LLMTranslator
             t = cfg.translation
+            # chat_tag=False: это разговор, не стрим — правило про озвученный чат здесь только вредит
             self._translator = LLMTranslator(base_url=t.llm_base_url, model=t.llm_model,
                                              api_key_env=t.llm_api_key_env, src_lang=t.src_lang,
-                                             tgt_lang=t.tgt_lang, glossary=t.glossary, domain=t.domain,
-                                             names=cfg.transcription.initial_prompt,
+                                             tgt_lang=t.tgt_lang, glossary=glossary, domain=t.domain,
+                                             names=names_ja_ru, game_terms=game_ja_ru, chat_tag=False,
                                              context_lines=t.llm_context_lines,
                                              temperature=t.llm_temperature, timeout_s=t.llm_timeout_s)
             self._translator.cache_max_chars = t.cache_max_chars
@@ -290,7 +311,8 @@ class VoiceTranslator:
             self._to_ja = LLMTranslator(base_url=d.to_ja_base_url, model=d.to_ja_model,
                                         api_key_env=d.to_ja_api_key_env, src_lang=d.my_lang, tgt_lang="ja",
                                         context_lines=4, temperature=0.3, timeout_s=15.0,
-                                        system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain))
+                                        system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain,
+                                                                          terms=terms_ru_ja))
             self._to_ja.join_lines = True
             # «иду», «отходим», «спасибо» в войсе повторяются постоянно — повтор отдаём мгновенно
             self._to_ja.cache_max_chars = cfg.translation.cache_max_chars
@@ -331,6 +353,31 @@ class VoiceTranslator:
         # Сторож закрывает сегмент, когда от участника нет звука дольше silence_s.
         self._watchdog = threading.Thread(target=self._watch, daemon=True, name="discord-watchdog")
         self._watchdog.start()
+
+    def _translation_terms(self) -> tuple[str, str, str, dict]:
+        """Имена и словарь игры для обоих переводчиков.
+
+        Возвращает: имена для ja→ru, словарь игры для ja→ru, блок {terms} для ru→ja и словарь
+        подмен ja→ru. Имена берутся из translation.terms (окно, поле «Имена и термины») и, как
+        раньше, из transcription.initial_prompt. В распознавание отсюда ничего не уходит.
+        Словарь не загрузился — говорим причину и переводим без него, а не падаем.
+        """
+        from .game_terms import load_game_terms, parse_names, ru_ja_names
+        cfg = self.cfg
+        t = cfg.translation
+        pairs, names = parse_names(getattr(t, "terms", ""))
+        glossary = {**(t.glossary or {}), **pairs}
+        prompt = (cfg.transcription.initial_prompt or "").strip().rstrip("。")
+        names_ja_ru = "、".join(x for x in [prompt, "、".join(names)] if x)
+        game = None
+        if getattr(t, "game", ""):
+            try:
+                game = load_game_terms(t.game)
+                self._on_status(f"Словарь игры: {game.name}, {len(game.entries)} названий — подсказка переводу в обе стороны")
+            except Exception as e:  # noqa: BLE001
+                self._on_status(f"словарь игры не загрузился ({e}) — перевожу без него")
+        terms_ru_ja = to_ja_terms(game.ru_ja() if game else "", ru_ja_names(glossary, names))
+        return names_ja_ru, (game.ja_ru() if game else ""), terms_ru_ja, glossary
 
     def _watch(self) -> None:
         while not self._stop.is_set():

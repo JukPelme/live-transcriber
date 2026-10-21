@@ -22,6 +22,7 @@ from pathlib import Path
 from .config import load_config
 
 SETTINGS_FILE = "discord_app_settings.json"
+NO_GAME = "(нет)"
 
 WHISPER_MODELS = ["large-v3-turbo", "large-v3", "medium", "small"]
 TTS_BACKENDS = ["qwen", "voicevox"]
@@ -88,6 +89,7 @@ class DiscordApp:
             "turn": bool(self.v_turn.get()),
             "domain": self.v_domain.get(),
             "names": self.v_names.get(),
+            "game": self.v_game.get(),
             "overlay": bool(self.v_overlay.get()),
             "debug": bool(self.v_debug.get()),
         }
@@ -113,6 +115,16 @@ class DiscordApp:
         self.v_turn.set(s.get("turn", True))
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
+        # Словарь игры: что выбрано в окне, а при первом запуске — что стоит в конфиге
+        from .game_terms import list_games
+        self.cb_game["values"] = [NO_GAME] + list_games(self.dir)
+        game = s.get("game")
+        if game is None:
+            try:
+                game = load_config(self.dir / self.v_config.get()).translation.game or NO_GAME
+            except Exception:  # noqa: BLE001
+                game = NO_GAME
+        self.v_game.set(game or NO_GAME)
         self.v_overlay.set(s.get("overlay", True))
         self.v_debug.set(s.get("debug", False))
 
@@ -184,6 +196,10 @@ class DiscordApp:
         row(3, "О чём разговор", ttk.Entry(box, textvariable=self.v_domain))
         self.v_names = tk.StringVar()
         row(4, "Имена и термины", ttk.Entry(box, textvariable=self.v_names))
+        self.v_game = tk.StringVar()
+        self.cb_game = row(5, "Игра (словарь)", ttk.Combobox(box, textvariable=self.v_game, state="readonly",
+                                                             width=20))
+        self.cb_game.grid(sticky="w")
 
         self.v_overlay = tk.BooleanVar()
         self.v_debug = tk.BooleanVar()
@@ -191,13 +207,15 @@ class DiscordApp:
         ttk.Checkbutton(flags, text="субтитры поверх экрана", variable=self.v_overlay).pack(side="left")
         ttk.Checkbutton(flags, text="тех. подробности в консоль (тайминги, уровни)",
                         variable=self.v_debug).pack(side="left", padx=(14, 0))
-        row(5, "Показ", flags)
+        row(6, "Показ", flags)
 
         hint = ("Собеседник → русские субтитры, твоя речь → японская озвучка в микрофон.\n"
                 "«О чём разговор» — одной фразой: кто говорит (пол!), во что играете.\n"
-                "«Имена и термины» — по-японски через запятую, можно «имя=перевод». Пусто = из yaml.\n"
+                "«Имена и термины» — по-японски через запятую, можно «имя=перевод». Идут только в перевод,\n"
+                "в обе стороны (скажешь «Вараби» — клон скажет わらび); в распознавание не подставляются.\n"
+                "«Игра» — словарь героев и объектов карты из папки glossaries (тоже только в перевод).\n"
                 "Уровни звука и тайминги идут в консоль, не сюда. Нужны — поставь галку и смотри окно консоли.")
-        ttk.Label(box, text=hint, foreground=DIM, justify="left").grid(row=6, column=0, columnspan=2,
+        ttk.Label(box, text=hint, foreground=DIM, justify="left").grid(row=7, column=0, columnspan=2,
                                                                       sticky="w", pady=(6, 2))
 
         self.status = ttk.Label(self.root, text="готов", foreground=DIM)
@@ -291,16 +309,13 @@ class DiscordApp:
         if domain:
             cfg.discord.to_ja_domain = domain
             cfg.translation.domain = domain
+        # Имена — только в перевод (обе стороны), НЕ в initial_prompt whisper: подсказку whisper
+        # вставлял в текст вместо неразборчивого звука, 09.10 так пролезли 24 реплики
         names_raw = self.v_names.get().strip()
         if names_raw:
-            names = [n.strip() for n in names_raw.replace("、", ",").split(",") if n.strip()]
-            gl = dict(cfg.translation.glossary)
-            for n in names:
-                k, _, v = n.partition("=")
-                if v.strip():
-                    gl[k.strip()] = v.strip()
-            cfg.translation.glossary = gl
-            cfg.transcription.initial_prompt = "、".join(n.partition("=")[0].strip() for n in names) + "。"
+            cfg.translation.terms = names_raw
+        game = self.v_game.get().strip()
+        cfg.translation.game = "" if game in ("", NO_GAME) else game
         cfg.output.console = False
         cfg.output.rich_console = False
         return cfg
