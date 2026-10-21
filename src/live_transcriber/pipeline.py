@@ -110,6 +110,13 @@ class Pipeline:
 
         cfg = self.config
         self._running = True
+        # Личный config-my-stream.yaml поверх пресета: видно, что человек поменял у себя
+        if getattr(cfg, "source_preset", ""):
+            ov = list(cfg.overrides or [])
+            self._print_status(f"Личный конфиг поверх {cfg.source_preset}"
+                               + (f", твои настройки ({len(ov)}): {', '.join(ov[:12])}"
+                                  + (f" и ещё {len(ov) - 12}" if len(ov) > 12 else "") if ov
+                                  else ": своих настроек нет, всё из пресета"))
 
         # 1. Output
         self._output = SessionOutput(
@@ -167,6 +174,7 @@ class Pipeline:
                 domain=cfg.translation.domain,
                 names=cfg.transcription.initial_prompt,
                 game_terms=game_ja_ru,
+                provider=getattr(cfg.translation, "llm_provider", ""),
                 context_lines=cfg.translation.llm_context_lines,
                 temperature=cfg.translation.llm_temperature,
                 timeout_s=cfg.translation.llm_timeout_s,

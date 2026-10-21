@@ -72,7 +72,7 @@ class LLMTranslator:
                  glossary: Optional[dict[str, str]] = None, domain: str = "", names: str = "",
                  context_lines: int = 6, temperature: float = 0.2,
                  max_tokens: int = 120, timeout_s: float = 20.0, system_prompt: str = "",
-                 game_terms: str = "", chat_tag: bool = True):
+                 game_terms: str = "", chat_tag: bool = True, provider: str = ""):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key or (os.environ.get(api_key_env, "") if api_key_env else "")
@@ -86,6 +86,12 @@ class LLMTranslator:
         # а не стрим (Discord): без метки [Чат] и без слова «стрим» в подсказке
         self.game_terms = game_terms.strip()
         self.chat_tag = chat_tag
+        # OpenRouter: какого провайдера модели спрашивать первым («google-ai-studio»; можно через
+        # запятую). Модель та же, а ответ разный по скорости: 21.10 flash-lite у AI Studio отвечал на
+        # ~0.24 с быстрее, чем у Vertex, куда OpenRouter шлёт по умолчанию. Запасные разрешены —
+        # провайдер упал или не держит модель, запрос уйдёт другому, перевод не встанет
+        self.provider = provider.strip()
+        self._provider_off = False
         self.context_lines = max(0, context_lines)
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -324,6 +330,9 @@ class LLMTranslator:
         elif self._reasoning_minimal:
             # Gemini 3.x на OpenRouter: выключить нельзя («mandatory»), но можно попросить минимум
             body["reasoning"] = {"effort": "minimal"}
+        if self.provider and not self._provider_off and "openrouter.ai" in self.base_url:
+            body["provider"] = {"order": [x.strip() for x in self.provider.split(",") if x.strip()],
+                                "allow_fallbacks": True}
         self._cut_by_thinking = False
         try:
             req = urllib.request.Request(f"{self.base_url}/chat/completions",
@@ -344,6 +353,13 @@ class LLMTranslator:
                 detail = e.read().decode("utf-8", "ignore")[:200]
             except Exception:  # noqa: BLE001
                 detail = ""
+            if e.code == 404 and "provider" in body and "no endpoints" in detail.lower():
+                # Ни один провайдер не прошёл фильтр маршрута — дальше без предпочтения, перевод важнее.
+                # Только этот случай: в ответе 400 про обязательные рассуждения тоже есть слова
+                # «endpoint» и «provider_name», и широкая проверка снимала бы провайдера зря
+                self._provider_off = True
+                self.last_error = f"провайдер «{self.provider}» не принят ({detail[:80]}), перевожу без него"
+                return self._request_openai(messages, max_tokens)
             if e.code == 400 and not self._no_reasoning_fields:
                 # Модель не принимает поля reasoning — повторяем без них и запоминаем
                 self._no_reasoning_fields = True

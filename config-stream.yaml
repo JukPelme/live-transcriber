@@ -72,6 +72,9 @@ translation:
   llm_base_url: "http://localhost:1234/v1"
   # Пусто = первая модель, которую отдаёт LM Studio. Иначе точный id, как в LM Studio (Developer → API)
   llm_model: ""
+  # Только для OpenRouter (у локального LM Studio не используется): кого спрашивать первым.
+  # google-ai-studio отвечал на ~0.24 с быстрее Vertex на том же flash-lite (21.10)
+  llm_provider: "google-ai-studio"
   llm_context_lines: 6
   llm_temperature: 0.2
   llm_timeout_s: 20.0

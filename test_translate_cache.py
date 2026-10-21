@@ -131,8 +131,82 @@ def main() -> int:
           f"после remember() в контексте {len(t._history)} пары (ждём 2)")
     bad += not ok
 
+    bad += check_provider()
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
+
+
+def check_provider() -> int:
+    """Провайдер на OpenRouter: уходит в запрос с запасными, не трогает локальный сервер,
+    снимается только когда маршрут пуст («No endpoints found»), а не на любой 400.
+
+    Ловушка: ответ 400 про обязательные рассуждения Gemini — «Reasoning is mandatory for this
+    endpoint», а в metadata лежит provider_name. Проверка по словам снимала бы провайдера зря."""
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    bad = 0
+    sent = []
+    script = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_urlopen(req, timeout=0):
+        body = json.loads(req.data.decode())
+        sent.append(body)
+        code, payload = script.pop(0) if script else (200, None)
+        if code != 200:
+            raise urllib.error.HTTPError(req.full_url, code, "err", {}, io.BytesIO(json.dumps(payload).encode()))
+        return Resp(json.dumps({"choices": [{"message": {"content": "ja:ok"}, "finish_reason": "stop"}]}).encode())
+
+    real = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        t = LT.LLMTranslator(base_url="https://openrouter.ai/api/v1", model="m", api_key="k",
+                             provider="google-ai-studio")
+        out = t.translate("привет")
+        p = sent[-1].get("provider")
+        ok = out == "ja:ok" and p == {"order": ["google-ai-studio"], "allow_fallbacks": True}
+        print(f"{'OK  ' if ok else 'FAIL'} OpenRouter: провайдер в запросе {p}")
+        bad += not ok
+
+        sent.clear()
+        t = LT.LLMTranslator(base_url="http://localhost:1234/v1", model="m", provider="google-ai-studio")
+        t._native_url = None
+        t.translate("привет")
+        ok = sent and "provider" not in sent[-1]
+        print(f"{'OK  ' if ok else 'FAIL'} локальный сервер: поля провайдера нет")
+        bad += not ok
+
+        # 400 про рассуждения: провайдер остаётся, отваливаются поля reasoning (как и раньше)
+        sent.clear()
+        script[:] = [(400, {"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled.",
+                                      "code": 400, "metadata": {"provider_name": None}}})]
+        t = LT.LLMTranslator(base_url="https://openrouter.ai/api/v1", model="m", api_key="k",
+                             provider="google-ai-studio")
+        out = t.translate("привет")
+        ok = (out == "ja:ok" and len(sent) == 2 and sent[1].get("provider") is not None
+              and sent[1].get("reasoning") == {"effort": "minimal"} and not t._provider_off)
+        print(f"{'OK  ' if ok else 'FAIL'} 400 «Reasoning is mandatory for this endpoint»: провайдер сохранён, "
+              f"повтор с effort minimal")
+        bad += not ok
+
+        # Маршрут пуст: снимаем предпочтение и переводим без него
+        sent.clear()
+        script[:] = [(404, {"error": {"message": "No endpoints found for m.", "code": 404}})]
+        t = LT.LLMTranslator(base_url="https://openrouter.ai/api/v1", model="m", api_key="k", provider="nope")
+        out = t.translate("привет")
+        ok = out == "ja:ok" and len(sent) == 2 and "provider" not in sent[1] and "nope" in t.last_error
+        print(f"{'OK  ' if ok else 'FAIL'} 404 «No endpoints found»: перевод без провайдера, причина в last_error")
+        bad += not ok
+    finally:
+        urllib.request.urlopen = real
+    return bad
 
 
 if __name__ == "__main__":

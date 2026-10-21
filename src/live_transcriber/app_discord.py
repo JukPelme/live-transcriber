@@ -102,7 +102,8 @@ class DiscordApp:
         s = self._load_settings()
         configs = sorted(p.name for p in self.dir.glob("config*.yaml"))
         self.cb_config["values"] = configs
-        # Личный config-my-discord.yaml (вне git) важнее пресета из репо — его правки переживают pull
+        # Личный config-my-discord.yaml (вне git) ложится поверх пресета: его правки переживают pull,
+        # а новые настройки пресета до него доходят (config.overlay_config)
         preset = next((c for c in configs if c.startswith("config-my-discord")),
                       "config-discord.yaml" if "config-discord.yaml" in configs else "")
         want = s.get("config") or preset

@@ -101,6 +101,9 @@ class TranslationConfig:
     # --- backend: llm
     llm_base_url: str = "http://localhost:1234/v1"
     llm_model: str = ""              # пусто = первая модель, которую отдаёт сервер
+    # OpenRouter: провайдер, которого спрашивать первым («google-ai-studio»). Пусто = как решит
+    # OpenRouter. Запасные разрешены всегда. Для локального сервера (LM Studio) не используется
+    llm_provider: str = ""
     llm_api_key_env: str = ""        # имя переменной окружения с ключом (OpenRouter: OPENROUTER_API_KEY)
     llm_context_lines: int = 6       # сколько прошлых реплик показывать модели
     llm_temperature: float = 0.2
@@ -187,6 +190,7 @@ class DiscordConfig:
     # Перевод ru→ja: Gemini через OpenRouter (локальный Qwen ломает игровые термины). Ключ — OPENROUTER_API_KEY
     to_ja_base_url: str = "https://openrouter.ai/api/v1"
     to_ja_model: str = "google/gemini-3.8-flash"
+    to_ja_provider: str = ""         # как translation.llm_provider, для перевода своей речи
     to_ja_api_key_env: str = "OPENROUTER_API_KEY"
     to_ja_domain: str = "Голосовой чат в игре Deadlock, собеседница — японская стримерша."
     # VOICEVOX: локальный движок озвучки, http://127.0.0.1:50021. Голос — по имени (подстрока) или id стиля
@@ -250,6 +254,10 @@ class AppConfig:
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
     twitch: TwitchConfig = field(default_factory=TwitchConfig)
     discord: DiscordConfig = field(default_factory=DiscordConfig)
+    # Личный конфиг (config-my-*.yaml) ложится поверх пресета: какой пресет взят за основу и какие
+    # его настройки личный файл меняет («секция.ключ») — это печатается при старте
+    source_preset: str = ""
+    overrides: list = field(default_factory=list)
 
 
 def _merge(dc_class, data: dict):
@@ -260,14 +268,51 @@ def _merge(dc_class, data: dict):
     return dc_class(**{k: v for k, v in data.items() if k in valid})
 
 
+def base_preset(path: str | Path) -> Optional[Path]:
+    """Пресет из репо под личным конфигом: config-my-discord.yaml → config-discord.yaml."""
+    p = Path(path)
+    if not p.name.startswith("config-my-"):
+        return None
+    base = p.with_name("config-" + p.name[len("config-my-"):])
+    return base if base.exists() else None
+
+
+def overlay_config(base: dict, mine: dict) -> tuple[dict, list[str]]:
+    """Личные настройки поверх пресета. Секции объединяются по ключам, значение из личного файла
+    заменяет пресетное целиком (словари и списки тоже: glossary из личного файла — весь glossary).
+    Возвращает итог и список «секция.ключ», где личное значение отличается от пресета.
+
+    Зачем. Личный файл был копией пресета, и программа читала только его: всё, что пресет получал
+    потом, до человека не доходило (21.10: словарь Deadlock у Димы был выключен, плашка — зелёная).
+    Теперь из личного файла берётся только то, что в нём есть, остальное — из свежего пресета.
+    """
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (base or {}).items()}
+    changed = []
+    for sec, vals in (mine or {}).items():
+        if isinstance(vals, dict) and isinstance(out.get(sec), dict):
+            for k, v in vals.items():
+                if out[sec].get(k, object()) != v:
+                    changed.append(f"{sec}.{k}")
+                out[sec][k] = v
+        else:
+            if out.get(sec, object()) != vals:
+                changed.append(sec)
+            out[sec] = vals
+    return out, changed
+
+
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
-    """Загружает конфиг из YAML-файла, дополняя дефолтами."""
+    """Загружает конфиг из YAML-файла, дополняя дефолтами. Личный config-my-*.yaml — поверх пресета."""
     p = Path(path)
     if not p.exists():
         return AppConfig()
 
     with open(p, "r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
+    base, changed = base_preset(p), []
+    if base is not None:
+        with open(base, "r", encoding="utf-8") as f:
+            raw, changed = overlay_config(yaml.safe_load(f) or {}, raw)
 
     cfg = AppConfig(
         audio=_merge(AudioConfig, raw.get("audio")),
@@ -281,6 +326,9 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         twitch=_merge(TwitchConfig, raw.get("twitch")),
         discord=_merge(DiscordConfig, raw.get("discord")),
     )
+    if base is not None:
+        cfg.source_preset = base.name
+        cfg.overrides = changed
 
 
     # auto device -> cuda/cpu

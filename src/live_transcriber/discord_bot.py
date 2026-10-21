@@ -119,6 +119,22 @@ TO_JA_GAME = """Названия из игры — так их говорят я
 """
 
 
+def _provider_note(tr) -> str:
+    """«, провайдер google-ai-studio» — если переводчик спрашивает его первым."""
+    p = getattr(tr, "provider", "")
+    return f", провайдер {p}" if p and "openrouter.ai" in str(getattr(tr, "base_url", "")) else ""
+
+
+def overrides_line(cfg) -> str:
+    """Строка для лога: личный конфиг поверх пресета и что именно в нём своё."""
+    ov = list(getattr(cfg, "overrides", []) or [])
+    head = f"Личный конфиг поверх {cfg.source_preset}"
+    if not ov:
+        return head + ": своих настроек нет, всё из пресета"
+    shown = ", ".join(ov[:12]) + (f" и ещё {len(ov) - 12}" if len(ov) > 12 else "")
+    return f"{head}, твои настройки ({len(ov)}): {shown}"
+
+
 def to_ja_terms(game_ru_ja: str = "", names_ru_ja: str = "") -> str:
     """Блок {terms} для TO_JA_PROMPT: пусто, если ни имён, ни словаря игры."""
     out = ""
@@ -272,6 +288,9 @@ class VoiceTranslator:
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
         cfg = self.cfg
+        # Личный конфиг поверх пресета: видно, что человек поменял у себя (и что там устарело)
+        if getattr(cfg, "source_preset", ""):
+            self._on_status(overrides_line(cfg))
         from .turn_detector import make_turn_detector
         self._turn = make_turn_detector(cfg.vad, log=self._on_status)
         if cfg.discord.peer_diarization:
@@ -299,10 +318,12 @@ class VoiceTranslator:
                                              tgt_lang=t.tgt_lang, glossary=glossary, domain=t.domain,
                                              names=names_ja_ru, game_terms=game_ja_ru, chat_tag=False,
                                              context_lines=t.llm_context_lines,
-                                             temperature=t.llm_temperature, timeout_s=t.llm_timeout_s)
+                                             temperature=t.llm_temperature, timeout_s=t.llm_timeout_s,
+                                             provider=getattr(t, "llm_provider", ""))
             self._translator.cache_max_chars = t.cache_max_chars
             self._translator.load()
             self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
+                            + _provider_note(self._translator)
                             + (f" — {self._translator.last_error}" if self._translator.last_error else ""))
         d = cfg.discord
         if d.speak:
@@ -316,14 +337,16 @@ class VoiceTranslator:
                                         api_key_env=d.to_ja_api_key_env, src_lang=d.my_lang, tgt_lang="ja",
                                         context_lines=4, temperature=0.3, timeout_s=15.0,
                                         system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain,
-                                                                          terms=terms_ru_ja))
+                                                                          terms=terms_ru_ja),
+                                        provider=getattr(d, "to_ja_provider", ""))
             self._to_ja.join_lines = True
             # «иду», «отходим», «спасибо» в войсе повторяются постоянно — повтор отдаём мгновенно
             self._to_ja.cache_max_chars = cfg.translation.cache_max_chars
             if not self._to_ja.api_key:
                 self._on_status(f"нет ключа {d.to_ja_api_key_env} в переменных окружения — перевод ru→ja работать не будет")
             self._to_ja.load()
-            self._on_status(f"Перевод ru→ja: {d.to_ja_model}" + (f" — {self._to_ja.last_error}" if self._to_ja.last_error else ""))
+            self._on_status(f"Перевод ru→ja: {d.to_ja_model}" + _provider_note(self._to_ja)
+                            + (f" — {self._to_ja.last_error}" if self._to_ja.last_error else ""))
             if d.tts_backend == "qwen":
                 from .tts_qwen import QwenCloneTTS
                 self._on_status("Загрузка клона голоса (Qwen3-TTS)... первый раз качает модель ~1.5 ГБ")

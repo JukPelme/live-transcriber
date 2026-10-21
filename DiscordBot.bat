@@ -26,7 +26,7 @@ if not errorlevel 1 goto tts_ok
 echo Installing voice clone runtime faster-qwen3-tts...
 "%PY%" -m pip install faster-qwen3-tts soundfile
 :tts_ok
-rem Personal settings: config-my-discord.yaml is gitignored and wins over the repo preset
+rem Personal settings: config-my-discord.yaml is gitignored and is applied ON TOP of the repo preset (only keys it has)
 set "CFG=config-discord.yaml"
 if exist "config-my-discord.yaml" set "CFG=config-my-discord.yaml"
 echo Config: %CFG%

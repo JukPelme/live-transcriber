@@ -81,6 +81,10 @@ translation:
   llm_base_url: "https://openrouter.ai/api/v1"
   llm_api_key_env: "OPENROUTER_API_KEY"
   llm_model: "google/gemini-3.5-flash-lite"
+  # Провайдер на OpenRouter: тот же flash-lite у Google AI Studio отвечал на ~0.24 с быстрее, чем у Vertex,
+  # куда OpenRouter шлёт по умолчанию (замер 21.10, 40 пар, цена та же). Упал — запрос уйдёт запасному.
+  # Пусто — пусть OpenRouter решает сам
+  llm_provider: "google-ai-studio"
   llm_context_lines: 6
   llm_temperature: 0.2
   llm_timeout_s: 20.0
@@ -177,6 +181,7 @@ discord:
   speculate: true
   to_ja_base_url: "https://openrouter.ai/api/v1"
   to_ja_model: "google/gemini-3.5-flash-lite"
+  to_ja_provider: "google-ai-studio"   # как translation.llm_provider: на ~0.24 с быстрее Vertex
   to_ja_api_key_env: "OPENROUTER_API_KEY"
   to_ja_domain: "Голосовой чат в игре. Говорящий, чью речь ты переводишь, — мужчина (его реплики звучат его голосом). Собеседники — японцы."
   # Озвучка: "voicevox" (готовый голос, нужен VOICEVOX) или "qwen" (клон твоего голоса, ~2-3 ГБ VRAM, первый запуск качает 1.5 ГБ)
