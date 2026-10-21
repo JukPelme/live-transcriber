@@ -16,6 +16,9 @@ class SpeechSegment:
     start_time: float  # секунды от начала сессии
     end_time: float
     sample_rate: int = 16000
+    # Сколько тишины после речи VAD прождал до закрытия фразы (с) — отчёт о задержке считает
+    # время «от конца речи», а не от момента, когда фраза ушла в работу (session_stats.py)
+    tail_s: float = 0.0
 
 
 class SileroVAD:
@@ -199,8 +202,10 @@ class SileroVAD:
 
         # Отрезаем trailing silence
         trim_samples = self._silence_samples
+        tail_s = 0.0
         if trim_samples > 0 and trim_samples < len(audio):
             audio = audio[:-trim_samples]
+            tail_s = trim_samples / self.sample_rate
 
         # Фильтр коротких сегментов
         if len(audio) / self.sample_rate < self.min_speech_s:
@@ -212,6 +217,7 @@ class SileroVAD:
             start_time=start,
             end_time=start + len(audio) / self.sample_rate,
             sample_rate=self.sample_rate,
+            tail_s=tail_s,
         )
 
     def _finalize_segment(self) -> Optional[SpeechSegment]:

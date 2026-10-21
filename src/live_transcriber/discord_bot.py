@@ -27,6 +27,7 @@ from .config import AppConfig, load_config
 from .diarizer import SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
+from .session_stats import SessionStats, net_line, probe_connection
 from .transcriber import make_transcriber
 from .vad import SileroVAD, SpeechSegment
 
@@ -136,6 +137,7 @@ class UserJob:
     segment: SpeechSegment
     speculative: bool = False      # черновик фразы: посчитать заранее, но не выдавать (_speculate)
     queued_at: float = field(default_factory=time.perf_counter)
+    picked_at: float = 0.0         # когда рабочий поток взял фразу (отчёт: сколько стояла в очереди)
 
 
 @dataclass
@@ -264,6 +266,8 @@ class VoiceTranslator:
         self._spec_lock = threading.Lock()
         self.spec_drafts = 0      # черновиков отдано в распознавание
         self.spec_used = 0        # из них подтвердилось и пошло в озвучку
+        # Итоги сессии: задержки по фразам, печатаются в конце и пишутся в JSON (session_stats.py)
+        self.stats = SessionStats()
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -353,6 +357,18 @@ class VoiceTranslator:
         # Сторож закрывает сегмент, когда от участника нет звука дольше silence_s.
         self._watchdog = threading.Thread(target=self._watch, daemon=True, name="discord-watchdog")
         self._watchdog.start()
+        # Сколько стоит соединение с сервером перевода — в фоне, запуск его не ждёт
+        threading.Thread(target=self._probe_net, daemon=True, name="net-probe").start()
+
+    def _probe_net(self) -> None:
+        """Переводчик открывает новое соединение на каждую фразу. Если у человека оно дорогое
+        (сеть, VPN), это видно здесь — и тогда соединение выгодно держать открытым."""
+        tr = self._to_ja or self._translator
+        if tr is None or not str(tr.base_url).startswith("https://"):
+            return
+        res = probe_connection(tr.base_url, tr.api_key)
+        self.stats.net = res
+        self._on_status("· " + net_line(res))
 
     def _translation_terms(self) -> tuple[str, str, str, dict]:
         """Имена и словарь игры для обоих переводчиков.
@@ -392,10 +408,18 @@ class VoiceTranslator:
                     self._enqueue(st, seg)
 
     def stop(self) -> None:
+        if self._stop.is_set():
+            return                      # уже остановлен: итог второй раз не печатаем
         self._stop.set()
         self._q.put(None)
         if self._speaker_thread is not None:
             self._speak_q.put(None)
+        stats = getattr(self, "stats", None)
+        if stats is not None:
+            for line in stats.summary(self.spec_drafts, self.spec_used):
+                self._on_status(line)
+            if self._output:
+                self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used)
         if self._output:
             self._output.finalize()
 
@@ -513,6 +537,7 @@ class VoiceTranslator:
             job = self._q.get()
             if job is None:
                 break
+            job.picked_at = time.perf_counter()
             try:
                 self._process(job)
             except Exception as e:  # noqa: BLE001
@@ -546,7 +571,20 @@ class VoiceTranslator:
             self._on_status(f"ОЗВУЧКА ОСТАНОВИЛАСЬ: {type(e).__name__}: {e}")
             self._on_debug(traceback.format_exc())
 
-    def _stream_speech(self, text: str, t0: float) -> bool:
+    def _mark_voice(self, rec: Optional[dict], t0: float, mode: str) -> None:
+        """Клон зазвучал: записать в итоги, через сколько после конца фразы и после начала синтеза."""
+        if rec is None:
+            return
+        now = time.perf_counter()
+        rec["synth_s"] = now - t0
+        rec["tts"] = mode
+        if "_end" in rec:
+            rec["voice_s"] = now - rec["_end"]
+            if self.debug:
+                self._on_status(f"· голос клона через {rec['voice_s']:.1f}с после конца фразы "
+                                f"(синтез до звука {rec['synth_s']:.1f}с, {mode})")
+
+    def _stream_speech(self, text: str, t0: float, rec: Optional[dict] = None) -> bool:
         """Играть фразу кусками, пока она ещё синтезируется. False = этот путь не применим.
 
         Обычный путь ждёт всю фразу: на длинной реплике это три секунды тишины в канале.
@@ -592,6 +630,7 @@ class VoiceTranslator:
                     started = True
                     peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
                     player.begin_stream(peak)     # уровень фразы — по первому буферу, дальше держим
+                    self._mark_voice(rec, t0, "поток")
                     if self.debug:
                         wait = time.perf_counter() - t0
                         self._on_status(f"· поток: заговорил через {wait:.1f}с "
@@ -603,6 +642,7 @@ class VoiceTranslator:
                 if not started:
                     peak = float(np.abs(np.frombuffer(bytes(buf), dtype=np.int16)).max()) / 32768.0
                     player.begin_stream(peak)
+                    self._mark_voice(rec, t0, "поток")
                 played += len(buf) / (48000 * 4)
                 out.put(bytes(buf))
         finally:
@@ -623,10 +663,16 @@ class VoiceTranslator:
             item = self._speak_q.get()
             if item is None:
                 break
+            # Своя фраза приходит парой (текст, запись для итогов) — отметить, когда зазвучала
+            rec = None
+            if isinstance(item, tuple):
+                item, rec = item
+            t0 = time.perf_counter()
+            if rec is not None and "_queued" in rec:
+                rec["tts_wait_s"] = t0 - rec["_queued"]     # ждала, пока договорит прошлая фраза
             if isinstance(item, str):
                 # Синтез здесь, а не в worker: медленный TTS не должен задерживать распознавание следующих фраз
-                t0 = time.perf_counter()
-                if self._stream_speech(item, t0):
+                if self._stream_speech(item, t0, rec):
                     continue
                 pcm = self._tts.synth(item) if self._tts is not None else b""
                 if not pcm:
@@ -651,6 +697,7 @@ class VoiceTranslator:
                     cut = " (подрезано до потолка)" if getattr(p, "clipped", False) else ""
                     lvl = f", пик {p.peak_db:.0f} дБ → x{gain:.1f}{cut}" if p is not None and gain != 1.0 else ""
                     self._on_debug(f"· говорю в микрофон: {len(pcm) / (48000 * 4):.1f}с{lvl}")
+                self._mark_voice(rec, t0, "целиком")
                 try:
                     self.play_local(pcm)
                 except Exception as e:  # noqa: BLE001
@@ -665,6 +712,7 @@ class VoiceTranslator:
                     time.sleep(0.05)
                 if self.debug:
                     self._on_debug(f"· говорю в канал: {len(pcm) / (48000 * 4):.1f}с")
+                self._mark_voice(rec, t0, "целиком")
                 vc.play(discord.PCMAudio(io.BytesIO(pcm)))
                 _boost_thread(getattr(vc, "_player", None))
             except Exception as e:  # noqa: BLE001
@@ -758,9 +806,22 @@ class VoiceTranslator:
                             f"(пригодилось {self.spec_used} из {self.spec_drafts})")
         return draft
 
+    def _phrase_rec(self, job: UserJob) -> dict:
+        """Запись фразы для итогов: конец речи = закрытие фразы минус прождённая тишина."""
+        seg = job.segment
+        now = time.perf_counter()
+        tail = float(getattr(seg, "tail_s", 0.0) or 0.0)
+        queued = getattr(job, "queued_at", now)
+        picked = getattr(job, "picked_at", 0.0) or now
+        return {"t": round(float(seg.start_time), 1), "wait_s": tail,
+                "queue_s": max(0.0, picked - queued), "_end": queued - tail}
+
     def _process_mine(self, job: UserJob) -> None:
         seg = job.segment
+        stats = getattr(self, "stats", None)
+        rec = self._phrase_rec(job)
         draft = self._take_draft(job)
+        rec["draft"] = draft is not None
         if draft is None:
             draft = self._recognize_mine(job)
         elif draft.res is not None and self._to_ja is not None:
@@ -774,9 +835,14 @@ class VoiceTranslator:
                 draft.t_tr = time.perf_counter() - t1
         res, ja = draft.res, draft.ja
         if res is None:
+            if stats is not None:
+                stats.add_empty("mine")
             if self.debug:
                 self._on_debug(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
+        rec.update(asr_s=draft.t_asr, tr_s=draft.t_tr, cached=draft.cached, chars=len(res.text))
+        if stats is not None:
+            stats.add("mine", rec)
         self._warn_slow(draft.t_tr, "ru→ja")
         peak_db = _peak_db(seg.audio)
         if self.debug:
@@ -802,8 +868,10 @@ class VoiceTranslator:
             self._overlay.push(f"я → {ja}", res.text)
         if self._tts is None:
             return
+        rec["_queued"] = time.perf_counter()
         try:
-            self._speak_q.put_nowait(ja)   # синтез — в потоке озвучки, чтобы не тормозить распознавание
+            # синтез — в потоке озвучки, чтобы не тормозить распознавание; запись — чтобы отметить голос
+            self._speak_q.put_nowait((ja, rec))
         except queue.Full:
             self._on_status("очередь озвучки переполнена, фраза пропущена")
 
@@ -822,11 +890,19 @@ class VoiceTranslator:
                     self._on_status("своя речь пропущена: в config discord.speak = false (и translate_me = false)")
                 return
         seg = job.segment
+        stats = getattr(self, "stats", None)
+        rec = self._phrase_rec(job)
         name = self._label_speaker(job)
+        if ":" in name:
+            rec["label"] = name
         self._transcriber.language = job.lang
+        t_asr = time.perf_counter()
         res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
                                            start_time=seg.start_time, end_time=seg.end_time)
+        rec["asr_s"] = time.perf_counter() - t_asr
         if res is None:
+            if stats is not None:
+                stats.add_empty("peer")
             if self.debug:
                 self._on_debug(f"· whisper: пусто ({name}, {seg.end_time - seg.start_time:.1f}с)")
             return
@@ -834,7 +910,8 @@ class VoiceTranslator:
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
             t_tr = time.perf_counter()
             tr = self._translator.translate(res.text)
-            self._warn_slow(time.perf_counter() - t_tr, "субтитров")
+            rec["tr_s"] = time.perf_counter() - t_tr
+            self._warn_slow(rec["tr_s"], "субтитров")
             # Без перевода реплика собеседника выглядит просто японской строкой, и это легко
             # принять за норму: ровно так клиент 08.10 полчаса смотрел на оригинал, не зная, что
             # переводчик стучится в незапущенный LM Studio. Говорим вслух, но один раз
@@ -854,6 +931,9 @@ class VoiceTranslator:
             print(line + (f"\n        {res.text}" if tr else ""), flush=True)
         if self._overlay is not None and self._overlay.alive:
             self._overlay.push(f"{name}: {tr or res.text}", res.text if tr else "")
+        rec["shown_s"] = time.perf_counter() - rec["_end"]
+        if stats is not None:
+            stats.add("peer", rec)
 
 
 # ------------------------------------------------------------------ discord

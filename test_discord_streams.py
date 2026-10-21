@@ -108,6 +108,7 @@ def main() -> int:
     bad += check_speaker_without_discord(bot)
     bad += check_speculate_wiring(bot, cfg)
     bad += check_speculation(bot, cfg)
+    bad += check_session_report(bot, cfg)
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
@@ -318,7 +319,8 @@ def check_speculation(bot, cfg) -> int:
     def spoken(vt):
         out = []
         while not vt._speak_q.empty():
-            out.append(vt._speak_q.get_nowait())
+            item = vt._speak_q.get_nowait()
+            out.append(item[0] if isinstance(item, tuple) else item)     # (текст, запись для итогов)
         return out
 
     st = types.SimpleNamespace(user_id=bot.LOCAL_ME_ID, name="я", lang="ru")
@@ -388,6 +390,102 @@ def check_speculation(bot, cfg) -> int:
     ok = vt._q.empty() and vt.spec_drafts == 0 and not vt._spec
     print(f"{'OK  ' if ok else 'FAIL'} тихий черновик не берём")
     return bad + (not ok)
+
+
+def check_session_report(bot, cfg) -> int:
+    """Итоги сессии: время считается от конца речи, голос клона и субтитр отмечаются, итог — в JSON.
+
+    Раньше цифры жили только в отладочном логе, и после теста их собирали со скриншотов."""
+    import queue
+    import threading
+    import time
+    from live_transcriber.session_stats import SessionStats
+
+    bad = 0
+    tone = (np.sin(np.arange(16000) * 0.05) * 0.3).astype(np.float32)
+
+    # --- своя речь: whisper → перевод → озвучка целиком, отметка голоса
+    vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+    vt.cfg, vt.debug = cfg, False
+    log = []
+    vt._on_status = vt._on_debug = log.append
+    vt._q, vt._speak_q = queue.Queue(), queue.Queue()
+    vt._spec, vt._spec_lock = {}, threading.Lock()
+    vt.spec_drafts = vt.spec_used = 0
+    vt._stop = threading.Event()
+    vt._speaker_thread = None
+    vt._transcriber, vt._to_ja = FakeASR("Иду на точку."), FakeJa()
+    vt._output = vt._overlay = None
+    vt._warned_quiet = vt._warned_slow = True
+    vt.stats = SessionStats()
+    vt.get_vc = lambda: None
+    vt.cfg.discord.tts_streaming = False
+
+    class FakeTTS:
+        last_error = ""
+        def synth(self, text):
+            time.sleep(0.05)
+            return b"\x00" * 4800
+    vt._tts = FakeTTS()
+    vt.player = None
+    played = []
+    vt.play_local = played.append
+
+    seg = bot.SpeechSegment(audio=tone.copy(), start_time=3.0, end_time=4.0, tail_s=0.8)
+    job = bot.UserJob(bot.LOCAL_ME_ID, "я", "ru", seg)
+    job.queued_at = time.perf_counter()
+    time.sleep(0.02)
+    job.picked_at = time.perf_counter()
+    vt._process(job)
+    vt._speak_q.put(None)
+    vt._speak_loop(None)
+
+    rec = vt.stats.mine[0] if vt.stats.mine else {}
+    ok = (len(played) == 1 and rec.get("tts") == "целиком" and rec.get("wait_s") == 0.8
+          and rec.get("voice_s", 0) >= 0.8 + 0.05 and rec.get("queue_s", 0) >= 0.02
+          and rec.get("asr_s") is not None and rec.get("tr_s") is not None)
+    print(f"{'OK  ' if ok else 'FAIL'} своя фраза: голос через {rec.get('voice_s', 0):.2f}с от конца речи "
+          f"(пауза {rec.get('wait_s')}, очередь {rec.get('queue_s', 0):.2f}, синтез {rec.get('synth_s', 0):.2f}, "
+          f"{rec.get('tts')})")
+    bad += not ok
+
+    # --- собеседник: whisper → перевод → субтитр, номер голоса
+    class FakeTr:
+        def translate(self, text): return "ru:" + text
+    vt._translator, vt._on_line = FakeTr(), (lambda e: None)
+    vt._diar = None
+    vt._transcriber = FakeASR("いくよ")
+    vt._label_speaker = lambda j: "собеседник:2"
+    pseg = bot.SpeechSegment(audio=tone.copy(), start_time=9.0, end_time=10.0, tail_s=0.5)
+    pjob = bot.UserJob(bot.LOCAL_PEER_ID, "собеседник", "ja", pseg)
+    vt._process(pjob)
+    prec = vt.stats.peer[0] if vt.stats.peer else {}
+    ok = prec.get("label") == "собеседник:2" and prec.get("shown_s", 0) >= 0.5 and prec.get("tr_s") is not None
+    print(f"{'OK  ' if ok else 'FAIL'} собеседник: субтитр через {prec.get('shown_s', 0):.2f}с от конца речи, "
+          f"голос {prec.get('label')}")
+    bad += not ok
+
+    # --- остановка: итог в лог один раз и в JSON сессии
+    class FakeOut:
+        def __init__(self): self.meta, self.finalized = {}, 0
+        def finalize(self): self.finalized += 1
+    vt._output = FakeOut()
+    log.clear()
+    vt.stop()
+    vt.stop()
+    head = [m for m in log if str(m).startswith("ИТОГИ СЕССИИ")]
+    st = vt._output.meta.get("stats", {})
+    ok = (len(head) == 1 and vt._output.finalized == 1 and st.get("mine", {}).get("phrases") == 1
+          and st.get("peer", {}).get("voices") == {"собеседник:2": 1}
+          and all(not k.startswith("_") for r in st.get("mine_phrases", []) for k in r)
+          and any("От конца фразы до голоса клона" in str(m) for m in log))
+    print(f"{'OK  ' if ok else 'FAIL'} остановка: итог напечатан {len(head)} раз, в JSON "
+          f"{st.get('mine', {}).get('phrases')} своя фраза и {st.get('peer', {}).get('phrases')} чужая, "
+          f"без служебных полей")
+    bad += not ok
+    for line in log:
+        print("      " + str(line))
+    return bad
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ class SessionOutput:
 
         self._segments: list[dict] = []
         self._markers: list[dict] = []
+        # Дополнительные поля верхнего уровня JSON, например "stats" — итоги сессии (session_stats.py)
+        self.meta: dict = {}
         self._rich_console = None
         self._speaker_colors: dict[str, str] = {}
         self._start_time = datetime.now()
@@ -124,6 +126,7 @@ class SessionOutput:
             "segments": self._segments,
             "markers": self._markers,
         }
+        data.update(self.meta)
         with open(self.filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 

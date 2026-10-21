@@ -138,6 +138,20 @@ def main() -> int:
     print(f"{'OK  ' if ok_prebuf else 'FAIL'} первый выход после буфера: {sizes[0] if sizes else 0:.2f} с (ждём ≥0.60)")
     bad += not ok_prebuf
 
+    # --- 3b. итоги сессии: голос отмечается в момент, когда ушёл первый буфер, а не в конце фразы
+    tts6, player6 = FakeTTS(chunks=4), make_player()
+    vt6 = make_vt(bot, tts6, player6)
+    first_out = {}
+    vt6.play_local = lambda pcm: (first_out.setdefault("t", time.perf_counter()), player6.play(pcm))
+    t0 = time.perf_counter()
+    rec = {"_end": t0 - 0.8}                      # «конец речи» за 0.8 с до начала синтеза
+    vt6._stream_speech("テスト", t0, rec)
+    lag = first_out.get("t", 0) - (rec["_end"] + rec.get("voice_s", 0))
+    ok_mark = rec.get("tts") == "поток" and rec.get("voice_s", 0) >= 0.8 and abs(lag) < 0.05
+    print(f"{'OK  ' if ok_mark else 'FAIL'} итоги: голос отмечен по первому буферу "
+          f"(через {rec.get('voice_s', 0):.2f} с от конца речи, расхождение с выходом звука {lag * 1000:.0f} мс)")
+    bad += not ok_mark
+
     # --- 4. после фразы потоковый режим плеера снят
     ok_ended = player2._stream_gain is None
     print(f"{'OK  ' if ok_ended else 'FAIL'} режим потока закрыт после фразы")

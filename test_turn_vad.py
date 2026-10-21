@@ -206,6 +206,13 @@ def check_drafts() -> int:
               f"({len(d.audio)} и {len(f.audio)} сэмплов)")
         bad += not ok
 
+    # Отчёт о задержке считает от конца речи: сегмент знает, сколько тишины VAD прождал
+    if ok:
+        ok = abs(f.tail_s - 0.8) < 0.05 and abs(d.tail_s - 0.25) < 0.05
+        print(f"{'OK  ' if ok else 'FAIL'} прождённая тишина: итог {f.tail_s:.2f} с, черновик {d.tail_s:.2f} с "
+              f"(ждём ~0.8 и ~0.25)")
+        bad += not ok
+
     # 2. Детектор уверен: фраза закрыта сразу, черновик не нужен
     ev = drive([(True, 1.0), (False, 1.5)], answer=True)
     ok = kinds(ev) == ["final"]
