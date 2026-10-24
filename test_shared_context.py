@@ -153,10 +153,10 @@ class FakeOverlay:
         self.pushed.append((translation, key, interim))
 
 
-def make_vt(cfg, n=4):
+def make_vt(cfg, n=4, voice=None):
     vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
     vt.cfg, vt.debug = cfg, False
-    cfg.discord.shared_context = n
+    cfg.discord.subtitle_context, cfg.discord.voice_context = n, (n if voice is None else voice)
     vt._on_status = vt._on_debug = lambda *a: None
     vt._q, vt._speak_q = queue.Queue(), queue.Queue()
     vt._spec, vt._spec_lock = {}, threading.Lock()
@@ -192,7 +192,8 @@ def mine(vt, text, start=1.0):
 def check_bot() -> int:
     bad = 0
     cfg = load_config(str(ROOT / "config-discord.yaml"))
-    bad += ok(cfg.discord.shared_context == 4, f"в пресете включено: shared_context={cfg.discord.shared_context}")
+    bad += ok(cfg.discord.subtitle_context == 4 and cfg.discord.voice_context == 0,
+              f"в пресете: субтитры с контекстом ({cfg.discord.subtitle_context}), голос без ({cfg.discord.voice_context})")
     cfg.discord.speak, cfg.discord.my_user_id = True, 0
 
     # 1. Мой ответ переводится со словами японца перед ним, его ответ — с моими
@@ -231,7 +232,15 @@ def check_bot() -> int:
     peer(vt, "どのボタン？")
     mine(vt, "Нижнюю.")
     peer(vt, "これ？")
-    bad += ok(all(c[2] is None for c in vt._to_ja.calls + vt._translator.calls), "shared_context: 0 — без контекста")
+    bad += ok(all(c[2] is None for c in vt._to_ja.calls + vt._translator.calls), "оба 0 — без контекста")
+
+    # 3б. Как в пресете: субтитры видят меня, перевод моей речи японцев не видит
+    vt = make_vt(cfg, n=4, voice=0)
+    peer(vt, "どのボタン？")
+    mine(vt, "Нижнюю.")
+    peer(vt, "これ？")
+    bad += ok(vt._to_ja.calls[-1][2] is None and vt._translator.calls[-1][2] == "Нижнюю."
+              and vt.stats.mine[-1].get("ctx") == 0, "voice_context: 0 — голос без контекста, субтитры с ним")
 
     # 4. Черновик своей фразы — с контекстом, но в ленту идёт только подтверждённый итог, один раз
     vt = make_vt(cfg)

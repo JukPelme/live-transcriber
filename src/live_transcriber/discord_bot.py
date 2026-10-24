@@ -111,9 +111,11 @@ TO_JA_PROMPT = """Ты переводишь реплики русского ге
 - Речь распознана автоматически и может содержать ошибки: восстанавливай смысл по контексту.
 {context}/no_think"""
 
-# Общий контекст разговора (discord.shared_context): перед моей репликой — последние слова японцев.
-# Короткий ответ без вопроса переводится наугад: «второй» про провод и про человека по-японски
-# разные слова (二本目 / 二人目). Блок идёт только в текущую реплику, в историю не пишется
+# Общий контекст разговора для голоса (discord.voice_context): перед моей репликой — последние слова
+# японцев. Задумано для коротких ответов: «второй» про провод и про человека по-японски разные слова
+# (二本目 / 二人目). Но на логе 09.10 (bench_context.py) контекст в двух прогонах из двух менял смысл:
+# «Говори на японском» → 話すぜ («буду говорить»), «лист» → 紙 («бумага», а японцы переспросили
+# ハッパ). Ошибка в голосе дороже недосказанности — в пресете выключено. Блок идёт только в текущую реплику
 TO_JA_CONTEXT = """- Перед репликой бывает блок <context> — последние слова японских собеседников, на которые говорящий,
   возможно, отвечает. Он только для понимания: по нему выбирай смысл коротких ответов («второй», «левый», «да»)
   и счётные слова. Сам блок не переводи и ничего из него не добавляй — переведи только реплику после </context>.
@@ -335,10 +337,11 @@ class VoiceTranslator:
         self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
         names_ja_ru, game_ja_ru, terms_ru_ja, glossary = self._translation_terms()
-        shared = int(getattr(cfg.discord, "shared_context", 0) or 0) > 0
-        if shared:
-            self._on_status(f"Общий контекст разговора: перевод видит до {cfg.discord.shared_context} "
-                            f"последних реплик другой стороны (за минуту)")
+        sub_n = int(getattr(cfg.discord, "subtitle_context", 0) or 0)
+        voice_n = int(getattr(cfg.discord, "voice_context", 0) or 0)
+        if sub_n or voice_n:
+            self._on_status(f"Общий контекст разговора (за минуту): субтитры видят до {sub_n} твоих последних "
+                            f"реплик, перевод твоей речи — до {voice_n} реплик собеседников")
         if cfg.translation.enabled:
             from .llm_translator import LLMTranslator
             t = cfg.translation
@@ -349,7 +352,7 @@ class VoiceTranslator:
                                              names=names_ja_ru, game_terms=game_ja_ru, chat_tag=False,
                                              context_lines=t.llm_context_lines,
                                              temperature=t.llm_temperature, timeout_s=t.llm_timeout_s,
-                                             provider=getattr(t, "llm_provider", ""), shared_context=shared)
+                                             provider=getattr(t, "llm_provider", ""), shared_context=sub_n > 0)
             self._translator.cache_max_chars = t.cache_max_chars
             self._translator.load()
             self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
@@ -368,8 +371,8 @@ class VoiceTranslator:
                                         context_lines=4, temperature=0.3, timeout_s=15.0,
                                         system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain,
                                                                           terms=terms_ru_ja,
-                                                                          context=TO_JA_CONTEXT if shared else ""),
-                                        provider=getattr(d, "to_ja_provider", ""))
+                                                                          context=TO_JA_CONTEXT if voice_n else ""),
+                                        provider=getattr(d, "to_ja_provider", ""), shared_context=voice_n > 0)
             self._to_ja.join_lines = True
             # «иду», «отходим», «спасибо» в войсе повторяются постоянно — повтор отдаём мгновенно
             self._to_ja.cache_max_chars = cfg.translation.cache_max_chars
@@ -928,12 +931,13 @@ class VoiceTranslator:
     def _context(self, of_mine: bool) -> tuple[str, int]:
         """Последние реплики одной стороны разговора — подсказка переводчику другой.
 
-        of_mine=True — мои слова (их видит перевод собеседников), False — собеседников (их видит
-        перевод моей речи). Не больше discord.shared_context строк и не старше DIALOG_WINDOW_S.
-        Время — по часам, а не по сегментам: у каждого потока свой счёт кадров, а в режиме бота
-        Discord в паузах кадров не шлёт. Возвращает текст и число строк; ("", 0) — контекста нет.
+        of_mine=True — мои слова (их видит перевод собеседников, не больше discord.subtitle_context
+        строк), False — собеседников (их видит перевод моей речи, не больше discord.voice_context).
+        Не старше DIALOG_WINDOW_S. Время — по часам, а не по сегментам: у каждого потока свой счёт
+        кадров, а в режиме бота Discord в паузах кадров не шлёт. Возвращает текст и число строк;
+        ("", 0) — контекста нет.
         """
-        n = int(getattr(self.cfg.discord, "shared_context", 0) or 0)
+        n = int(getattr(self.cfg.discord, "subtitle_context" if of_mine else "voice_context", 0) or 0)
         dialog = getattr(self, "_dialog", None)
         if n <= 0 or not dialog:
             return "", 0

@@ -191,8 +191,10 @@ class DiscordConfig:
     # перевод уже сказанного (тусклее, с «…»), итог встаёт на его место. 0 = выключено
     peer_interim_s: float = 0.0
     # Общий контекст разговора: сколько последних реплик другой стороны (не старше минуты) видит
-    # переводчик. Перевод моей речи — слова собеседников перед ней, перевод собеседников — мои. 0 = выключено
-    shared_context: int = 0
+    # переводчик. subtitle_context — перевод собеседников (субтитры) видит мои слова,
+    # voice_context — перевод моей речи (голос) видит слова собеседников. 0 = выключено
+    subtitle_context: int = 0
+    voice_context: int = 0
     # Перевод ru→ja: Gemini через OpenRouter (локальный Qwen ломает игровые термины). Ключ — OPENROUTER_API_KEY
     to_ja_base_url: str = "https://openrouter.ai/api/v1"
     to_ja_model: str = "google/gemini-3.8-flash"
