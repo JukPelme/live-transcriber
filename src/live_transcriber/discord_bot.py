@@ -18,6 +18,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -37,6 +38,7 @@ FRAME = 480            # 30 мс при 16 кГц — то, что ждёт Sile
 LOCAL_PEER_ID = -1     # локальный режим: «собеседник» = всё, что играет Discord
 LOCAL_ME_ID = -2       # локальный режим: мой микрофон
 SILENCE_DB = -50.0     # тише — не распознаём: щелчок или уведомление, whisper на них сочиняет слова
+DIALOG_WINDOW_S = 60.0  # реплики старше минуты в общий контекст не идут: разговор уже о другом
 
 
 def _rms_db(audio) -> float:
@@ -107,7 +109,15 @@ TO_JA_PROMPT = """Ты переводишь реплики русского ге
   Только если реплика — одно междометие или бессмысленный набор звуков, ответь «…».
 - Не комментируй, не отвечай на сказанное, не играй роль: ты только переводишь, о чём бы ни шла речь.
 - Речь распознана автоматически и может содержать ошибки: восстанавливай смысл по контексту.
-/no_think"""
+{context}/no_think"""
+
+# Общий контекст разговора (discord.shared_context): перед моей репликой — последние слова японцев.
+# Короткий ответ без вопроса переводится наугад: «второй» про провод и про человека по-японски
+# разные слова (二本目 / 二人目). Блок идёт только в текущую реплику, в историю не пишется
+TO_JA_CONTEXT = """- Перед репликой бывает блок <context> — последние слова японских собеседников, на которые говорящий,
+  возможно, отвечает. Он только для понимания: по нему выбирай смысл коротких ответов («второй», «левый», «да»)
+  и счётные слова. Сам блок не переводи и ничего из него не добавляй — переведи только реплику после </context>.
+"""
 
 # Имена и словарь игры для перевода СВОЕЙ речи. Без них «Рэт Кинг» и «Вараби» модель писала
 # как получится, а японцы зовут их ラットキング и わらび. Слова-двойники («патроны» и Patron,
@@ -167,6 +177,7 @@ class _MineDraft:
     cached: bool = False
     t_start: float = 0.0
     asr_state: object = None       # память расшифровщика (_last_text) сразу после этого прогона
+    ctx: int = 0                   # сколько реплик собеседников перевод видел в общем контексте
 
 
 class _UserStream:
@@ -293,6 +304,10 @@ class VoiceTranslator:
         # показан финальный субтитр — промежуточный после него не должен его затереть
         self._interim_done: set = set()
         self.interims_shown = 0
+        # Общий контекст разговора (_context): итоговые реплики обеих сторон — (время, моя ли, кто,
+        # текст). Перевод моей речи видит последние слова собеседников, перевод собеседников — мои.
+        # Пишет и читает только рабочий поток
+        self._dialog: deque = deque(maxlen=40)
         # Итоги сессии: задержки по фразам, печатаются в конце и пишутся в JSON (session_stats.py)
         self.stats = SessionStats()
 
@@ -320,6 +335,10 @@ class VoiceTranslator:
         self._transcriber = make_transcriber(cfg.transcription)
         self._transcriber.load()
         names_ja_ru, game_ja_ru, terms_ru_ja, glossary = self._translation_terms()
+        shared = int(getattr(cfg.discord, "shared_context", 0) or 0) > 0
+        if shared:
+            self._on_status(f"Общий контекст разговора: перевод видит до {cfg.discord.shared_context} "
+                            f"последних реплик другой стороны (за минуту)")
         if cfg.translation.enabled:
             from .llm_translator import LLMTranslator
             t = cfg.translation
@@ -330,7 +349,7 @@ class VoiceTranslator:
                                              names=names_ja_ru, game_terms=game_ja_ru, chat_tag=False,
                                              context_lines=t.llm_context_lines,
                                              temperature=t.llm_temperature, timeout_s=t.llm_timeout_s,
-                                             provider=getattr(t, "llm_provider", ""))
+                                             provider=getattr(t, "llm_provider", ""), shared_context=shared)
             self._translator.cache_max_chars = t.cache_max_chars
             self._translator.load()
             self._on_status(f"Переводчик: {self._translator.model or t.llm_base_url}"
@@ -348,7 +367,8 @@ class VoiceTranslator:
                                         api_key_env=d.to_ja_api_key_env, src_lang=d.my_lang, tgt_lang="ja",
                                         context_lines=4, temperature=0.3, timeout_s=15.0,
                                         system_prompt=TO_JA_PROMPT.format(domain=d.to_ja_domain,
-                                                                          terms=terms_ru_ja),
+                                                                          terms=terms_ru_ja,
+                                                                          context=TO_JA_CONTEXT if shared else ""),
                                         provider=getattr(d, "to_ja_provider", ""))
             self._to_ja.join_lines = True
             # «иду», «отходим», «спасибо» в войсе повторяются постоянно — повтор отдаём мгновенно
@@ -574,7 +594,7 @@ class VoiceTranslator:
             return
         text = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
-            text = self._translator.translate(res.text, commit=False)
+            text, _ = self._translate(self._translator, res.text, mine=False, commit=False)
         ov = self._overlay
         if ov is not None and getattr(ov, "alive", False) and key not in self._interim_done:
             ov.push(f"{job.name}: {text or res.text}", res.text if text else "", key=key, interim=True)
@@ -855,7 +875,7 @@ class VoiceTranslator:
         if self._to_ja is not None:
             hits0 = self._to_ja.cache_hits
             t1 = time.perf_counter()
-            draft.ja = self._to_ja.translate(res.text, commit=not speculative)
+            draft.ja, draft.ctx = self._translate(self._to_ja, res.text, mine=True, commit=not speculative)
             draft.t_tr = time.perf_counter() - t1
             draft.cached = self._to_ja.cache_hits > hits0
         return draft
@@ -905,6 +925,40 @@ class VoiceTranslator:
         return {"t": round(float(seg.start_time), 1), "wait_s": tail,
                 "queue_s": max(0.0, picked - queued), "_end": queued - tail}
 
+    def _context(self, of_mine: bool) -> tuple[str, int]:
+        """Последние реплики одной стороны разговора — подсказка переводчику другой.
+
+        of_mine=True — мои слова (их видит перевод собеседников), False — собеседников (их видит
+        перевод моей речи). Не больше discord.shared_context строк и не старше DIALOG_WINDOW_S.
+        Время — по часам, а не по сегментам: у каждого потока свой счёт кадров, а в режиме бота
+        Discord в паузах кадров не шлёт. Возвращает текст и число строк; ("", 0) — контекста нет.
+        """
+        n = int(getattr(self.cfg.discord, "shared_context", 0) or 0)
+        dialog = getattr(self, "_dialog", None)
+        if n <= 0 or not dialog:
+            return "", 0
+        now = time.time()
+        lines = [(who, text) for t, mine, who, text in dialog
+                 if mine == of_mine and now - t <= DIALOG_WINDOW_S][-n:]
+        if of_mine:
+            return "\n".join(text for _, text in lines), len(lines)
+        # «собеседник:1» → «собеседник 1: …», иначе двоеточие подписи сливается с двоеточием строки
+        return "\n".join(f"{who.replace(':', ' ')}: {text}" for who, text in lines), len(lines)
+
+    def _translate(self, tr, text: str, mine: bool, **kw) -> tuple[str, int]:
+        """Перевод с общим контекстом разговора: моя фраза (mine) — со словами собеседников перед
+        ней, фраза собеседника — с моими. Без контекста вызов тот же, что и раньше.
+        Возвращает перевод и число строк контекста (для итогов сессии)."""
+        ctx, n = self._context(of_mine=not mine)
+        out = tr.translate(text, context=ctx, **kw) if ctx else tr.translate(text, **kw)
+        return out, n
+
+    def _note_line(self, mine: bool, who: str, text: str) -> None:
+        """Итоговая реплика — в общий контекст. Черновики и промежуточные куски сюда не идут."""
+        dialog = getattr(self, "_dialog", None)
+        if dialog is not None and text.strip():
+            dialog.append((time.time(), mine, who, text.strip()))
+
     def _process_mine(self, job: UserJob) -> None:
         seg = job.segment
         stats = getattr(self, "stats", None)
@@ -920,7 +974,7 @@ class VoiceTranslator:
             else:
                 # Перевод черновика не удался (сеть мигнула) — ещё раз, уже как обычно
                 t1 = time.perf_counter()
-                draft.ja = self._to_ja.translate(draft.res.text)
+                draft.ja, draft.ctx = self._translate(self._to_ja, draft.res.text, mine=True)
                 draft.t_tr = time.perf_counter() - t1
         res, ja = draft.res, draft.ja
         if res is None:
@@ -929,7 +983,8 @@ class VoiceTranslator:
             if self.debug:
                 self._on_debug(f"· whisper({job.lang}): пусто ({seg.end_time - seg.start_time:.1f}с)")
             return
-        rec.update(asr_s=draft.t_asr, tr_s=draft.t_tr, cached=draft.cached, chars=len(res.text))
+        self._note_line(True, job.name, res.text)
+        rec.update(asr_s=draft.t_asr, tr_s=draft.t_tr, cached=draft.cached, chars=len(res.text), ctx=draft.ctx)
         if stats is not None:
             stats.add("mine", rec)
         self._warn_slow(draft.t_tr, "ru→ja")
@@ -972,7 +1027,8 @@ class VoiceTranslator:
             self._interim(job)
             return
         d = self.cfg.discord
-        if job.user_id == LOCAL_ME_ID or (job.user_id == d.my_user_id and d.my_user_id):
+        mine = job.user_id == LOCAL_ME_ID or bool(job.user_id == d.my_user_id and d.my_user_id)
+        if mine:
             if d.speak:
                 self._process_mine(job)
                 return
@@ -1001,7 +1057,7 @@ class VoiceTranslator:
         tr = ""
         if self._translator is not None and job.lang == self.cfg.translation.src_lang:
             t_tr = time.perf_counter()
-            tr = self._translator.translate(res.text)
+            tr, rec["ctx"] = self._translate(self._translator, res.text, mine=False)
             rec["tr_s"] = time.perf_counter() - t_tr
             self._warn_slow(rec["tr_s"], "субтитров")
             # Без перевода реплика собеседника выглядит просто японской строкой, и это легко
@@ -1011,6 +1067,7 @@ class VoiceTranslator:
                 self._warned_no_tr = True
                 why = self._translator.last_error or "ответ пустой"
                 self._on_status(f"ПЕРЕВОДА НЕТ, показываю оригинал. Причина: {why}")
+        self._note_line(mine, name, res.text)
         entry = SpeakerSegment(text=res.text, speaker=name, start_time=res.start_time,
                                end_time=res.end_time, language=res.language, confidence=res.confidence,
                                translation=tr, source="Discord")

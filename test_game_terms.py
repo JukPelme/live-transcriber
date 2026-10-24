@@ -120,9 +120,10 @@ def check_names(gt) -> int:
 def check_prompts(bot, lt) -> int:
     bad = 0
     # ru→ja: без имён и словаря подсказка ровно прежняя — блок {terms} пустой
-    plain = bot.TO_JA_PROMPT.format(domain="D", terms=bot.to_ja_terms("", ""))
+    plain = bot.TO_JA_PROMPT.format(domain="D", terms=bot.to_ja_terms("", ""), context="")
     bad += ok("D\nПравила:" in plain and "{" not in plain, "ru→ja без словаря: подсказка прежняя")
-    full = bot.TO_JA_PROMPT.format(domain="D", terms=bot.to_ja_terms("Рэт Кинг = ラットキング", "Вараби = わらび"))
+    full = bot.TO_JA_PROMPT.format(domain="D", terms=bot.to_ja_terms("Рэт Кинг = ラットキング", "Вараби = わらび"),
+                                   context="")
     bad += ok("Вараби = わらび" in full and "Рэт Кинг = ラットキング" in full and "弾がない" in full,
               "ru→ja со словарём: имена, словарь и строка про слова-двойники («нет патронов»)")
 

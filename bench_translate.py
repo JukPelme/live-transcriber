@@ -75,7 +75,8 @@ def main() -> int:
     for line in bot_mod_path.read_text(encoding="utf-8").split('TO_JA_PROMPT = """')[1:]:
         prompt = line.split('"""')[0]
     cfg = cfg_mod.load_config(args.config)
-    system = prompt.format(domain=cfg.discord.to_ja_domain) if prompt else ""
+    # Все поля шаблона: без terms (добавлен 14ca218) замер падал на KeyError, не дойдя до сети
+    system = prompt.format(domain=cfg.discord.to_ja_domain, terms="", context="") if prompt else ""
 
     phrases = (Path(args.phrases).read_text(encoding="utf-8").strip().split("\n")
                if args.phrases else PHRASES)
