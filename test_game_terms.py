@@ -126,6 +126,11 @@ def check_prompts(bot, lt) -> int:
                                    context="")
     bad += ok("Вараби = わらび" in full and "Рэт Кинг = ラットキング" in full and "弾がない" in full,
               "ru→ja со словарём: имена, словарь и строка про слова-двойники («нет патронов»)")
+    # Вопрос собеседникам — не к переводчику: без этого «Ты меня слышишь?» озвучивалось ответом 聞こえてるぞ
+    rule = plain.split("- Не комментируй", 1)[-1].split("\n- ", 1)[0]
+    bad += ok("ты не участник разговора" in rule and "俺の言ってること分かる？" in rule and "о переводе" in rule
+              and "«вы», «ты» — это они" not in plain,
+              "ru→ja: «ты не участник разговора», вопрос — вопросом, без «вы/ты — это они» (давало お前ら)")
 
     base = dict(base_url="http://localhost:1234/v1", glossary={"わらび": "Вараби"}, domain="X", names="わらび")
     stream = lt.LLMTranslator(**base)._system
