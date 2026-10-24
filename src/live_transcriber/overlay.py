@@ -66,7 +66,9 @@ class SubtitleOverlay:
         self._hidden = False
 
         self._queue: queue.Queue = queue.Queue()
-        self._items: deque[tuple[str, str, float]] = deque(maxlen=self.max_lines)
+        # (перевод, оригинал, время, ключ, промежуточная ли). Ключ — у реплики, которая ещё звучит:
+        # промежуточный субтитр и финальный с тем же ключом занимают одну строку, а не две
+        self._items: deque[tuple] = deque(maxlen=self.max_lines)
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
         self._stopping = False
@@ -108,9 +110,13 @@ class SubtitleOverlay:
         # tkinter может не подняться (нет дисплея) — не блокируем пайплайн
         self._ready.wait(timeout=5.0)
 
-    def push(self, translation: str, original: str = "") -> None:
-        """Добавляет реплику. Вызывается из worker-потока."""
-        self._queue.put((translation, original, time.time()))
+    def push(self, translation: str, original: str = "", key=None, interim: bool = False) -> None:
+        """Добавляет реплику. Вызывается из worker-потока.
+
+        key: реплика с тем же ключом заменяет строку, а не добавляет новую. Так промежуточный
+        субтитр длинной фразы (interim=True, рисуется тусклее) превращается в финальный на месте.
+        """
+        self._queue.put((translation, original, time.time(), key, interim))
 
     def stop(self) -> None:
         self._stopping = True
@@ -473,7 +479,7 @@ class SubtitleOverlay:
             if item is None:
                 self._stopping = True
                 break
-            self._items.append(item)
+            self._merge(item)
             changed = True
 
         # Гашение старых строк
@@ -487,6 +493,17 @@ class SubtitleOverlay:
             self._render()
         self._root.after(150, self._tick)
 
+    def _merge(self, item: tuple) -> None:
+        """Новая строка или замена строки с тем же ключом (промежуточная → финальная)."""
+        item = tuple(item) + (None, False)[len(item) - 3:] if len(item) < 5 else tuple(item)
+        key = item[3]
+        if key is not None:
+            for i, old in enumerate(self._items):
+                if len(old) > 3 and old[3] == key:
+                    self._items[i] = item
+                    return
+        self._items.append(item)
+
     def _render(self) -> None:
         items = list(self._items)
         # Заполняем снизу вверх: последняя реплика — в нижнем слоте
@@ -496,14 +513,18 @@ class SubtitleOverlay:
             if idx < 0:
                 self._set(lo, ""); self._set(lt, "")
                 continue
-            tr, orig, _ = items[idx]
-            self._set(lt, tr)
+            tr, orig = items[idx][0], items[idx][1]
+            interim = len(items[idx]) > 4 and items[idx][4]
+            # Промежуточный субтитр — тусклее и с многоточием: фраза ещё звучит, перевод дорастёт
+            self._set(lt, tr + " …" if interim else tr, fg="#b4b4b4" if interim else "#ffffff")
             if lo is not None:
                 self._set(lo, orig)
 
-    def _set(self, label, text: str) -> None:
+    def _set(self, label, text: str, fg: Optional[str] = None) -> None:
         if label is None:
             return
         label.configure(text=text)
+        if fg is not None:
+            label.configure(fg=fg)
         # Пустые лейблы делаем «прозрачными», чтобы не висел чёрный прямоугольник
         label.configure(bg=_TRANSPARENT if not text else _BG)

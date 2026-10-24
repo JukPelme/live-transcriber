@@ -39,6 +39,10 @@ class SileroVAD:
        Хвост тишины режется и у черновика, и у итогового сегмента, поэтому звук совпадает
        до сэмпла — по нему можно заранее запустить распознавание. Речь продолжилась —
        on_tentative(None): черновик устарел. Сегментацию черновик не меняет.
+    6. Промежуточный кусок (если передан on_interim): пока речь идёт, каждые interim_every_s
+       секунд отдаём в on_interim всё сказанное с начала фразы — по нему показывают субтитр,
+       не дожидаясь конца длинной реплики. Итоговый сегмент той же фразы начинается в тот же
+       момент (start_time) — по нему промежуточный субтитр и заменяется. Сегментацию не меняет.
     """
 
     def __init__(self, threshold: float = 0.5, min_speech_s: float = 0.3,
@@ -46,7 +50,8 @@ class SileroVAD:
                  soft_cut_prob: float = 0.7, max_speech_s: float = 15.0,
                  sample_rate: int = 16000, turn_detector=None,
                  turn_check_silence_s: float = 0.25,
-                 speculate_silence_s: float = 0.0, on_tentative=None):
+                 speculate_silence_s: float = 0.0, on_tentative=None,
+                 interim_every_s: float = 0.0, on_interim=None):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
@@ -81,6 +86,10 @@ class SileroVAD:
         self.speculate_silence_s = float(speculate_silence_s or 0.0)
         self.on_tentative = on_tentative
         self._draft_state: int = 0
+        # Промежуточные куски (п.6): с какой длины речи отдан последний
+        self.interim_every_s = float(interim_every_s or 0.0)
+        self.on_interim = on_interim
+        self._interim_at: float = 0.0
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -91,6 +100,7 @@ class SileroVAD:
         self._low_prob_samples = 0
         self._turn_asked = False
         self._draft_state = 0
+        self._interim_at = 0.0
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
@@ -146,6 +156,15 @@ class SileroVAD:
                     segment = self._finalize_segment()
                     if segment is not None:
                         return segment
+
+                # Промежуточный кусок длинной фразы: всё сказанное с начала, фраза идёт дальше
+                if (self.on_interim is not None and self.interim_every_s > 0
+                        and speech_duration - self._interim_at >= self.interim_every_s):
+                    # По сетке 2.5 / 5.0 / 7.5 с: от точного момента отсчёт уползал бы на кадр с каждым куском
+                    self._interim_at = (speech_duration // self.interim_every_s) * self.interim_every_s
+                    part = self._peek_segment()
+                    if part is not None:
+                        self.on_interim(part)
             else:
                 # Тишина
                 self._low_prob_samples = 0
@@ -234,6 +253,7 @@ class SileroVAD:
         self._low_prob_samples = 0
         self._turn_asked = False
         self._draft_state = 0
+        self._interim_at = 0.0
         self._model.reset_states()
         return segment
 

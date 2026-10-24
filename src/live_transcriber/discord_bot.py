@@ -152,6 +152,7 @@ class UserJob:
     lang: str
     segment: SpeechSegment
     speculative: bool = False      # черновик фразы: посчитать заранее, но не выдавать (_speculate)
+    interim: bool = False          # начало длинной фразы собеседника: только субтитр на экран (_interim)
     queued_at: float = field(default_factory=time.perf_counter)
     picked_at: float = 0.0         # когда рабочий поток взял фразу (отчёт: сколько стояла в очереди)
 
@@ -172,7 +173,7 @@ class _UserStream:
     """Буфер + свой VAD на одного участника."""
 
     def __init__(self, cfg: AppConfig, user_id: int, name: str, lang: str, turn_detector=None,
-                 on_tentative=None):
+                 on_tentative=None, on_interim=None):
         self.user_id, self.name, self.lang = user_id, name, lang
         # Своя речь: пауза длиннее, чтобы фраза уходила в перевод целиком, а не обрывками «и я…».
         # Со Smart Turn этот запас перестаёт стоить задержки: детектор закрывает фразу раньше,
@@ -191,6 +192,10 @@ class _UserStream:
         # могут уже работать (VoiceTranslator._on_tentative). У собеседника пауза и так короткая
         speculate = (mine and on_tentative is not None and cfg.discord.speak
                      and getattr(cfg.discord, "speculate", False))
+        # Промежуточные субтитры — наоборот, только собеседнику: 09.10 больше половины японской речи
+        # шло кусками от 4.5 до 10 с, и субтитр появлялся, только когда кусок кончался
+        interim_s = float(getattr(cfg.discord, "peer_interim_s", 0.0) or 0.0)
+        interim = (not mine) and on_interim is not None and interim_s > 0
         self.vad = SileroVAD(threshold=cfg.vad.threshold, min_speech_s=min_speech_s,
                              silence_s=silence_s, soft_cut_s=cfg.vad.soft_cut_s,
                              soft_cut_prob=cfg.vad.soft_cut_prob, max_speech_s=cfg.vad.max_speech_s,
@@ -198,7 +203,9 @@ class _UserStream:
                              turn_detector=turn_detector if mine else None,
                              turn_check_silence_s=cfg.vad.turn_check_silence_s,
                              speculate_silence_s=cfg.vad.turn_check_silence_s if speculate else 0.0,
-                             on_tentative=(lambda seg: on_tentative(self, seg)) if speculate else None)
+                             on_tentative=(lambda seg: on_tentative(self, seg)) if speculate else None,
+                             interim_every_s=interim_s if interim else 0.0,
+                             on_interim=(lambda seg: on_interim(self, seg)) if interim else None)
         self._buf = np.zeros(0, dtype=np.float32)
         self.last_audio = time.time()
 
@@ -282,6 +289,10 @@ class VoiceTranslator:
         self._spec_lock = threading.Lock()
         self.spec_drafts = 0      # черновиков отдано в распознавание
         self.spec_used = 0        # из них подтвердилось и пошло в озвучку
+        # Промежуточные субтитры длинных фраз собеседника (_interim): ключи фраз, по которым уже
+        # показан финальный субтитр — промежуточный после него не должен его затереть
+        self._interim_done: set = set()
+        self.interims_shown = 0
         # Итоги сессии: задержки по фразам, печатаются в конце и пишутся в JSON (session_stats.py)
         self.stats = SessionStats()
 
@@ -439,10 +450,11 @@ class VoiceTranslator:
             self._speak_q.put(None)
         stats = getattr(self, "stats", None)
         if stats is not None:
-            for line in stats.summary(self.spec_drafts, self.spec_used):
+            interims = getattr(self, "interims_shown", 0)
+            for line in stats.summary(self.spec_drafts, self.spec_used, interims):
                 self._on_status(line)
             if self._output:
-                self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used)
+                self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used, interims)
         if self._output:
             self._output.finalize()
 
@@ -460,7 +472,8 @@ class VoiceTranslator:
                 st = self.streams.get(user_id)
                 if st is None:
                     st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id),
-                                     turn_detector=self._turn, on_tentative=self._on_tentative)
+                                     turn_detector=self._turn, on_tentative=self._on_tentative,
+                                     on_interim=self._on_interim)
                     self.streams[user_id] = st
                     self._on_status(f"Слушаю {name} ({st.lang})")
                 segs = st.feed_f32(f32) if f32 is not None else st.feed(pcm)
@@ -513,6 +526,59 @@ class VoiceTranslator:
             return ""
         return (f", smart-turn p={self._turn.last_prob:.2f} {self._turn.last_ms:.0f}мс"
                 f" (досрочно {st.vad.turn_cuts})")
+
+    def _on_interim(self, st: "_UserStream", seg: SpeechSegment) -> None:
+        """Начало длинной фразы собеседника от VAD: показать субтитр, не дожидаясь конца.
+
+        Лучшее усилие: если рабочий поток занят (там ждёт итоговая фраза или твоя речь), кусок
+        пропускаем — промежуточный субтитр не имеет права задерживать настоящие. Субтитры без
+        экрана никому не нужны, поэтому без оверлея не делаем ничего.
+        Зовётся из потока приёма звука под self._lock — здесь только очередь.
+        """
+        ov = self._overlay
+        if ov is None or not getattr(ov, "alive", False):
+            return
+        if self._q.qsize() > 0 or _rms_db(seg.audio) < SILENCE_DB:
+            return
+        try:
+            self._q.put_nowait(UserJob(st.user_id, st.name, st.lang, seg, interim=True))
+        except queue.Full:
+            pass
+
+    @staticmethod
+    def _phrase_key(job: UserJob) -> tuple:
+        """Фраза собеседника: промежуточные куски и итог начинаются в один момент (vad._speech_start)."""
+        return (job.user_id, round(float(job.segment.start_time), 3))
+
+    def _interim(self, job: UserJob) -> None:
+        """Промежуточный субтитр: whisper и перевод сказанного на сейчас — только на экран.
+
+        Ничего не оставляет следов: память расшифровщика откатывается (иначе фильтр повторов
+        выбросил бы итог, совпавший с куском), перевод не идёт в контекст (commit=False), голоса
+        не различаются (диаризатор запомнил бы те же кадры второй раз), в файл сессии и итоги
+        не пишется. Итоговый субтитр той же фразы заменит эту строку на экране.
+        """
+        key = self._phrase_key(job)
+        if key in self._interim_done or not self._q.empty():
+            return                       # фраза уже закончилась или ждут дела поважнее
+        tr_ = self._transcriber
+        tr_.language = job.lang
+        saved_last = getattr(tr_, "_last_text", None)
+        try:
+            res = tr_.transcribe(audio=job.segment.audio, sample_rate=TARGET_SR,
+                                 start_time=job.segment.start_time, end_time=job.segment.end_time)
+        finally:
+            if saved_last is not None:
+                tr_._last_text = saved_last
+        if res is None or not res.text.strip() or key in self._interim_done:
+            return
+        text = ""
+        if self._translator is not None and job.lang == self.cfg.translation.src_lang:
+            text = self._translator.translate(res.text, commit=False)
+        ov = self._overlay
+        if ov is not None and getattr(ov, "alive", False) and key not in self._interim_done:
+            ov.push(f"{job.name}: {text or res.text}", res.text if text else "", key=key, interim=True)
+            self.interims_shown += 1
 
     def _on_tentative(self, st: "_UserStream", seg: Optional[SpeechSegment]) -> None:
         """Черновик своей фразы от VAD (seg) или его отмена (None — речь продолжилась).
@@ -902,6 +968,9 @@ class VoiceTranslator:
         if job.speculative:
             self._speculate(job)
             return
+        if job.interim:
+            self._interim(job)
+            return
         d = self.cfg.discord
         if job.user_id == LOCAL_ME_ID or (job.user_id == d.my_user_id and d.my_user_id):
             if d.speak:
@@ -953,7 +1022,14 @@ class VoiceTranslator:
         else:
             print(line + (f"\n        {res.text}" if tr else ""), flush=True)
         if self._overlay is not None and self._overlay.alive:
-            self._overlay.push(f"{name}: {tr or res.text}", res.text if tr else "")
+            # С ключом фразы: если её начало уже висит промежуточным субтитром, итог встанет на его место
+            key = self._phrase_key(job)
+            self._overlay.push(f"{name}: {tr or res.text}", res.text if tr else "", key=key)
+            done = getattr(self, "_interim_done", None)
+            if done is not None:
+                if len(done) > 2000:
+                    done.clear()
+                done.add(key)
         rec["shown_s"] = time.perf_counter() - rec["_end"]
         if stats is not None:
             stats.add("peer", rec)

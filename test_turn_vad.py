@@ -155,6 +155,7 @@ def main() -> int:
     bad += not ok
 
     bad += check_drafts()
+    bad += check_interim()
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
@@ -245,6 +246,39 @@ def check_drafts() -> int:
     print(f"{'OK  ' if ok else 'FAIL'} обрывок 0.2 с: событий {kinds(ev) or 'нет'} (ждём нет)")
     bad += not ok
     return bad
+
+
+def check_interim() -> int:
+    """Промежуточные куски длинной фразы: каждые 2.5 с речи — всё сказанное с начала; итог начинается
+    в тот же момент (по нему субтитр и заменяется); в паузах кусков нет; новая фраза — счёт заново."""
+    bad = 0
+    frames = [True] * int(6.0 * SR / CHUNK) + [False] * int(1.5 * SR / CHUNK) + \
+             [True] * int(1.0 * SR / CHUNK) + [False] * int(1.5 * SR / CHUNK)
+    FAKE["m"] = FakeSilero([0.9 if f else 0.0 for f in frames])
+    parts, finals = [], []
+    vad = VAD.SileroVAD(threshold=0.2, min_speech_s=0.3, silence_s=0.8, soft_cut_s=0.0, soft_cut_prob=0.7,
+                        max_speech_s=0.0, sample_rate=SR, interim_every_s=2.5, on_interim=parts.append)
+    tone = np.sin(np.arange(CHUNK) * 0.1).astype(np.float32) * 0.3
+    quiet = np.zeros(CHUNK, dtype=np.float32)
+    for f in frames:
+        seg = vad.process_frame(tone if f else quiet)
+        if seg is not None:
+            finals.append(seg)
+    lens = [round(len(p.audio) / SR, 1) for p in parts]
+    ok = len(finals) == 2 and lens == [2.5, 5.0]
+    print(f"{'OK  ' if ok else 'FAIL'} промежуточные куски: {lens} с (ждём [2.5, 5.0]), итогов {len(finals)} (ждём 2)")
+    bad += not ok
+    ok = len(finals) == 2 and all(p.start_time == finals[0].start_time for p in parts)
+    print(f"{'OK  ' if ok else 'FAIL'} кусок и итог начинаются в один момент — по нему итог заменит субтитр")
+    bad += not ok
+
+    FAKE["m"] = FakeSilero([0.9] * int(6.0 * SR / CHUNK) + [0.0] * int(1.5 * SR / CHUNK))
+    vad = VAD.SileroVAD(threshold=0.2, min_speech_s=0.3, silence_s=0.8, soft_cut_s=0.0, soft_cut_prob=0.7,
+                        max_speech_s=0.0, sample_rate=SR)
+    got = [vad.process_frame(tone) for _ in range(int(6.0 * SR / CHUNK))]
+    ok = not any(got)
+    print(f"{'OK  ' if ok else 'FAIL'} без on_interim всё как раньше")
+    return bad + (not ok)
 
 
 if __name__ == "__main__":

@@ -58,7 +58,7 @@ class SessionStats:
             self.empty[kind] += 1
 
     # ------------------------------------------------------------------ итог
-    def as_dict(self, drafts: int = 0, drafts_used: int = 0) -> dict:
+    def as_dict(self, drafts: int = 0, drafts_used: int = 0, interims: int = 0) -> dict:
         """Для JSON сессии: медианы и все фразы (без служебных отметок времени)."""
         def clean(r):
             return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items() if not k.startswith("_")}
@@ -74,15 +74,16 @@ class SessionStats:
                      "drafts": drafts, "drafts_used": drafts_used,
                      "cached": sum(1 for r in mine if r.get("cached")), "empty": self.empty["mine"]},
             "peer": {"phrases": len(peer), "shown_s_median": _med(shown), "empty": self.empty["peer"],
+                     "interims": interims,
                      "voices": dict(Counter(r["label"] for r in peer if r.get("label")))},
             "net": dict(self.net),
             "mine_phrases": mine,
             "peer_phrases": peer,
         }
 
-    def summary(self, drafts: int = 0, drafts_used: int = 0) -> list[str]:
+    def summary(self, drafts: int = 0, drafts_used: int = 0, interims: int = 0) -> list[str]:
         """Несколько строк для лога в конце сессии."""
-        d = self.as_dict(drafts, drafts_used)
+        d = self.as_dict(drafts, drafts_used, interims)
         out = [f"ИТОГИ СЕССИИ ({d['minutes']:g} мин)"]
         m, mine = d["mine"], d["mine_phrases"]
         if m["phrases"]:
@@ -113,6 +114,8 @@ class SessionStats:
             if p["voices"]:
                 line += " · голоса: " + ", ".join(f"{k} — {v}" for k, v in sorted(p["voices"].items()))
             out.append(line)
+            if p["interims"]:
+                out.append(f"    промежуточных субтитров длинных фраз: {p['interims']}")
         if d["net"]:
             out.append("  " + net_line(d["net"]))
         if len(out) == 1:
