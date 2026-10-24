@@ -79,8 +79,11 @@ def load_game_terms(game: str, base_dir=None) -> Optional[GameTerms]:
     import yaml
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     terms = GameTerms(name=path.stem)
-    for section in ("heroes", "terms"):
-        for en, item in (data.get(section) or {}).items():
+    # Разделы любые: у Deadlock — heroes и terms, у BOMBANANA — roles и terms
+    for section, items in data.items():
+        if not isinstance(items, dict):
+            continue
+        for en, item in items.items():
             item = item or {}
             ru, ja = _as_list(item.get("ru")), _as_list(item.get("ja"))
             if not ru or not ja:
