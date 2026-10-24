@@ -36,7 +36,7 @@ SYSTEM_TEMPLATE = """Ты синхронный переводчик {what} с {s
   действуют, и «вторая сверху синяя» — совсем не то же, что «синяя снизу».
 - Если реплика — междометие или неразборчивый мусор, ответь одним словом или «…».
 - Не дублируй оригинал, не пиши на исходном языке. «（笑）» — это смех: передавай как «ха-ха» или опускай.
-{voice}{chat}/no_think"""
+{voice}{context}{chat}/no_think"""
 
 # Только для разговора (Discord). В войсе японцы командуют английскими словами катаканой —
 # アップ、レッドアップ («вверх, красный вверх»), イエロー («жёлтый»), プリーズ. Без этого правила перевод
@@ -46,6 +46,14 @@ VOICE_RULES = """- Английские слова, записанные кат�
   プリーズ, ストップ, レフト, ライト), переводи по смыслу, как сказал бы русский игрок: アップ = вверх,
   ダウン = вниз, イエロー = жёлтый, カット = режь, エンド = конец, プリーズ = пожалуйста — не транслитом
   («ап», «еллоу», «энд»). Названия из словаря игры, ники и имена оставляй как в словаре.
+"""
+
+# Общий контекст разговора (Discord, discord.shared_context): перед репликой японца — что перед этим
+# сказал по-русски тот, кому переводим. Японец часто отвечает ему, и без вопроса не понять, «二番目» —
+# это «вторая» кнопка или «второй» провод. Блок идёт только в текущую реплику, в историю не пишется
+CONTEXT_RULE = """- Перед репликой бывает блок <context> — что перед этим сказал по-русски человек, для которого ты
+  переводишь (собеседники отвечают ему). Он только для понимания: по нему выбирай смысл, род и падеж
+  коротких ответов. Сам блок не переводи и ничего из него не добавляй — переведи только реплику после </context>.
 """
 
 # Правило про озвученный чат — только для стрима. В разговоре в Discord чата нет, а правило
@@ -65,6 +73,8 @@ GAME_LINE = """Названия из игры (герои, объекты кар
 """
 
 THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+# Модель повторила блок контекста в ответе — в субтитр и тем более в озвучку он попасть не должен
+CONTEXT_RE = re.compile(r"<context>.*?</context>\s*|</?context>", re.S)
 # Метка озвученного чата живёт только в ответе. В контекст следующих запросов её не пишем:
 # модель продолжала узор — на стриме 09.10 после шести меток подряд ставила [Чат] на 94% реплик,
 # без них — на 2%, и 39 из 40 реплик самой стримерши за четыре минуты ушли в «чат».
@@ -82,7 +92,8 @@ class LLMTranslator:
                  glossary: Optional[dict[str, str]] = None, domain: str = "", names: str = "",
                  context_lines: int = 6, temperature: float = 0.2,
                  max_tokens: int = 120, timeout_s: float = 20.0, system_prompt: str = "",
-                 game_terms: str = "", chat_tag: bool = True, provider: str = ""):
+                 game_terms: str = "", chat_tag: bool = True, provider: str = "",
+                 shared_context: bool = False):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key or (os.environ.get(api_key_env, "") if api_key_env else "")
@@ -96,6 +107,9 @@ class LLMTranslator:
         # а не стрим (Discord): без метки [Чат] и без слова «стрим» в подсказке
         self.game_terms = game_terms.strip()
         self.chat_tag = chat_tag
+        # Перед репликой бывает блок <context> (translate(context=...)) — правило о нём в подсказке.
+        # Свою подсказку (system_prompt) вызывающий собирает сам, вместе с правилом
+        self.shared_context = shared_context
         # OpenRouter: какого провайдера модели спрашивать первым («google-ai-studio»; можно через
         # запятую). Модель та же, а ответ разный по скорости: 21.10 flash-lite у AI Studio отвечал на
         # ~0.24 с быстрее, чем у Vertex, куда OpenRouter шлёт по умолчанию. Запасные разрешены —
@@ -149,6 +163,7 @@ class LLMTranslator:
             game=GAME_LINE.format(terms=self.game_terms) if self.game_terms else "",
             chat=CHAT_RULE if stream else "",
             voice="" if stream else VOICE_RULES,
+            context=CONTEXT_RULE if self.shared_context else "",
         )
 
     def load(self) -> None:
@@ -176,12 +191,15 @@ class LLMTranslator:
         return h
 
     # ------------------------------------------------------------ translate
-    def translate(self, text: str, commit: bool = True) -> str:
+    def translate(self, text: str, commit: bool = True, context: str = "") -> str:
         """Перевод с контекстом прошлых реплик.
 
         commit=False — перевести, но в контекст не записывать. Так считается черновик фразы,
         которая ещё может продолжиться (спекулятивный старт в discord_bot): если человек
         договорит, этот кусок в истории только мешал бы. Подтвердилась — remember().
+        context — последние реплики другой стороны разговора (discord_bot, общий контекст):
+        идут блоком <context> только в этот запрос, в историю пишется сама реплика. Повтор
+        короткой реплики из кэша отдаётся как раньше, без запроса.
         """
         text = text.strip()
         if not text:
@@ -212,6 +230,8 @@ class LLMTranslator:
             v = self.glossary[k]
             if len(k) >= 2 and v and k in src_text:
                 src_text = src_text.replace(k, v)
+        if context.strip():
+            src_text = f"<context>\n{context.strip()}\n</context>\n{src_text}"
         messages.append({"role": "user", "content": src_text})
 
         t0 = time.perf_counter()
@@ -390,7 +410,7 @@ class LLMTranslator:
     join_lines: bool = False
 
     def _clean(self, s: str) -> str:
-        s = THINK_RE.sub("", s).strip()
+        s = CONTEXT_RE.sub("", THINK_RE.sub("", s)).strip()
         lines = [ln.strip().strip('"«»“”').strip() for ln in s.splitlines()]
         lines = [ln for ln in lines if ln]
         if not lines:
