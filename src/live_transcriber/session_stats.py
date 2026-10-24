@@ -72,9 +72,10 @@ class SessionStats:
                      "voice_s_min": min((v for v in voice if v is not None), default=None),
                      "voice_s_max": max((v for v in voice if v is not None), default=None),
                      "drafts": drafts, "drafts_used": drafts_used,
-                     "cached": sum(1 for r in mine if r.get("cached")), "empty": self.empty["mine"]},
+                     "cached": sum(1 for r in mine if r.get("cached")), "empty": self.empty["mine"],
+                     "ctx": sum(1 for r in mine if r.get("ctx"))},
             "peer": {"phrases": len(peer), "shown_s_median": _med(shown), "empty": self.empty["peer"],
-                     "interims": interims,
+                     "interims": interims, "ctx": sum(1 for r in peer if r.get("ctx")),
                      "voices": dict(Counter(r["label"] for r in peer if r.get("label")))},
             "net": dict(self.net),
             "mine_phrases": mine,
@@ -100,6 +101,8 @@ class SessionStats:
                 extra.append(f"черновики пригодились {drafts_used} из {drafts}")
             if m["cached"]:
                 extra.append(f"перевод из кэша {m['cached']}")
+            if m["ctx"]:
+                extra.append(f"со словами собеседников в контексте {m['ctx']}")
             if m["empty"]:
                 extra.append(f"whisper ничего не услышал {m['empty']}")
             if extra:
@@ -116,6 +119,8 @@ class SessionStats:
             out.append(line)
             if p["interims"]:
                 out.append(f"    промежуточных субтитров длинных фраз: {p['interims']}")
+            if p["ctx"]:
+                out.append(f"    переведено с твоими словами в контексте: {p['ctx']}")
         if d["net"]:
             out.append("  " + net_line(d["net"]))
         if len(out) == 1:
