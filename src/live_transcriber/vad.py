@@ -90,6 +90,9 @@ class SileroVAD:
         self.interim_every_s = float(interim_every_s or 0.0)
         self.on_interim = on_interim
         self._interim_at: float = 0.0
+        # Обрывки речи короче min_speech_s выбрасываются молча — считаем их для итогов сессии
+        self.short_dropped: int = 0
+        self.short_dropped_s: float = 0.0
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -245,6 +248,11 @@ class SileroVAD:
             return None
 
         segment = self._peek_segment()
+        if segment is None:
+            speech = sum(len(b) for b in self._speech_buffer) - self._silence_samples
+            if speech > 0:
+                self.short_dropped += 1
+                self.short_dropped_s += speech / self.sample_rate
 
         # Сброс
         self._speech_buffer.clear()

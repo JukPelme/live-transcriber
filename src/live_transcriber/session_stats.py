@@ -47,6 +47,15 @@ class SessionStats:
         self.peer: list[dict] = []        # речь собеседников → субтитр
         self.empty = Counter()            # whisper ничего не услышал: {"mine": n, "peer": n}
         self.net: dict = {}               # замер соединения (probe_connection)
+        # Что выкинуто по дороге к субтитру: причина → [сколько раз, секунд речи]. Стрим 09.10 показал
+        # ~45% сказанного, а куда делось остальное, не видно: фильтры выкидывали речь молча
+        self.drops: dict = {}
+        self.paused_s: float = 0.0        # сколько секунд захват стоял на паузе (это не потеря)
+
+    def add_drop(self, reason: str, seconds: float, count: int = 1) -> None:
+        with self._lock:
+            n, s = self.drops.get(reason, (0, 0.0))
+            self.drops[reason] = (n + count, s + max(0.0, float(seconds)))
 
     def add(self, kind: str, rec: dict) -> dict:
         with self._lock:
@@ -64,8 +73,19 @@ class SessionStats:
             return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items() if not k.startswith("_")}
         with self._lock:
             mine, peer = [clean(r) for r in self.mine], [clean(r) for r in self.peer]
+            drops = {k: {"n": n, "s": round(s, 1)} for k, (n, s) in
+                     sorted(self.drops.items(), key=lambda kv: -kv[1][1])}
         voice = [r.get("voice_s") for r in mine]
         shown = [r.get("shown_s") for r in peer]
+        extra = {}
+        if drops:
+            kept = round(sum(r.get("dur", 0.0) for r in peer), 1)
+            lost = round(sum(d["s"] for d in drops.values()), 1)
+            extra["dropped"] = drops
+            extra["speech"] = {"shown_s": kept, "dropped_s": lost,
+                               "shown_share": round(kept / (kept + lost), 3) if kept + lost else None}
+        if self.paused_s:
+            extra["paused_s"] = round(self.paused_s, 1)
         return {
             "minutes": round((time.time() - self.t0) / 60, 1),
             "mine": {"phrases": len(mine), "voice_s_median": _med(voice),
@@ -78,12 +98,14 @@ class SessionStats:
                      "interims": interims, "ctx": sum(1 for r in peer if r.get("ctx")),
                      "voices": dict(Counter(r["label"] for r in peer if r.get("label")))},
             "net": dict(self.net),
+            **extra,
             "mine_phrases": mine,
             "peer_phrases": peer,
         }
 
-    def summary(self, drafts: int = 0, drafts_used: int = 0, interims: int = 0) -> list[str]:
-        """Несколько строк для лога в конце сессии."""
+    def summary(self, drafts: int = 0, drafts_used: int = 0, interims: int = 0,
+                peer_title: str = "Собеседники") -> list[str]:
+        """Несколько строк для лога в конце сессии. peer_title — как назвать чужую речь (на стриме — стример)."""
         d = self.as_dict(drafts, drafts_used, interims)
         out = [f"ИТОГИ СЕССИИ ({d['minutes']:g} мин)"]
         m, mine = d["mine"], d["mine_phrases"]
@@ -109,7 +131,7 @@ class SessionStats:
                 out.append("    " + " · ".join(extra))
         p, peer = d["peer"], d["peer_phrases"]
         if p["phrases"]:
-            out.append(f"  Собеседники: {_n(p['phrases'], 'реплика', 'реплики', 'реплик')}. "
+            out.append(f"  {peer_title}: {_n(p['phrases'], 'реплика', 'реплики', 'реплик')}. "
                        f"Субтитр после конца фразы: медиана {_f(p['shown_s_median'])} с")
             line = "    медианы: пауза {} · очередь {} · whisper {} · перевод {}".format(
                 _f(_med(r.get("wait_s") for r in peer)), _f(_med(r.get("queue_s") for r in peer)),
@@ -121,6 +143,14 @@ class SessionStats:
                 out.append(f"    промежуточных субтитров длинных фраз: {p['interims']}")
             if p["ctx"]:
                 out.append(f"    переведено с твоими словами в контексте: {p['ctx']}")
+        if d.get("speech"):
+            sp = d["speech"]
+            out.append(f"  Речь: до субтитров дошло {sp['shown_s']:.0f} с из {sp['shown_s'] + sp['dropped_s']:.0f}"
+                       + (f" ({sp['shown_share']:.0%})" if sp["shown_share"] is not None else "")
+                       + ". Выкинуто по дороге:")
+            out.append("    " + " · ".join(f"{k} {v['s']:.0f} с ({v['n']})" for k, v in d["dropped"].items()))
+        if d.get("paused_s"):
+            out.append(f"  На паузе: {d['paused_s']:.0f} с (не потеря — захват стоял)")
         if d["net"]:
             out.append("  " + net_line(d["net"]))
         if len(out) == 1:

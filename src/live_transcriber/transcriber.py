@@ -45,6 +45,15 @@ JA_SHORT_MAX_CHARS = 22
 # Минимальный порог уверенности (ниже = скорее всего галлюцинация)
 MIN_LOG_PROB = -1.0
 
+# Почему распознавание выкинуло фразу (last_reject) или её кусок (last_drops) — для итогов сессии.
+# Раньше всё это пропадало молча: стрим 09.10 показал ~45% сказанного, и не понять было, где остальное
+REJECT_EMPTY = "ничего не расслышал"
+REJECT_LOWCONF = "низкая уверенность"
+REJECT_LOOP = "петля повторов"
+REJECT_HALLUCINATION = "галлюцинация"
+REJECT_ECHO = "повтор прошлой фразы"
+REJECT_PROMPT_ECHO = "эхо подсказки"
+
 
 @dataclass
 class WordInfo:
@@ -92,6 +101,10 @@ class WhisperTranscriber:
             "|".join(HALLUCINATION_PATTERNS), re.IGNORECASE
         )
         self._ja_short_re = re.compile("|".join(JA_SHORT_HALLUCINATIONS))
+        # После каждого transcribe: почему фраза выкинута целиком (пусто — не выкинута) и сколько
+        # секунд её кусков отсеяно по причинам, если сама фраза осталась
+        self.last_reject: str = ""
+        self.last_drops: dict = {}
 
     def load(self) -> None:
         """Загружает модель (отложенная инициализация)."""
@@ -123,6 +136,7 @@ class WhisperTranscriber:
             initial_prompt=self._build_prompt(),
         )
 
+        self.last_reject, self.last_drops = "", {}
         texts = []
         all_words = []
         total_prob = 0.0
@@ -133,9 +147,11 @@ class WhisperTranscriber:
                 continue
             # Фильтр по уверенности — очень низкая = галлюцинация
             if seg.avg_logprob < MIN_LOG_PROB:
+                self._note_drop(REJECT_LOWCONF, seg)
                 continue
             # Фильтр повторов (одно слово повторяется 3+ раз)
             if self._is_repetition(text):
+                self._note_drop(REJECT_LOOP, seg)
                 continue
             texts.append(text)
             total_prob += seg.avg_logprob
@@ -145,20 +161,26 @@ class WhisperTranscriber:
                     all_words.append(WordInfo(word=w.word.strip(), start=w.start, end=w.end))
         full_text = " ".join(texts).strip()
         if not full_text:
+            # Не осталось ничего: whisper не услышал слов или все куски отсеяны фильтрами выше
+            self.last_reject = (max(self.last_drops, key=self.last_drops.get) if self.last_drops
+                                else REJECT_EMPTY)
             return None
 
         # Фильтр галлюцинаций по паттернам
         if self._is_hallucination(full_text):
             self._last_text = ""
+            self.last_reject = REJECT_HALLUCINATION
             return None
         # Эхо подсказки: whisper иногда переписывает контекст вместо аудио — не тащим дальше
         if self._last_text and full_text in self._last_text:
             self._last_text = ""
+            self.last_reject = REJECT_ECHO
             return None
 
         avg_confidence = (total_prob / count) if count > 0 else 0.0
         if self._echoes_prompt(full_text, avg_confidence):
             self._last_text = ""
+            self.last_reject = REJECT_PROMPT_ECHO
             return None
         self._last_text = full_text
 
@@ -170,6 +192,11 @@ class WhisperTranscriber:
             confidence=avg_confidence,
             words=all_words if all_words else None,
         )
+
+    def _note_drop(self, reason: str, seg) -> None:
+        """Кусок фразы отсеян: копим его секунды по причине (whisper даёт начало и конец куска)."""
+        dur = max(0.0, float(getattr(seg, "end", 0.0) or 0.0) - float(getattr(seg, "start", 0.0) or 0.0))
+        self.last_drops[reason] = self.last_drops.get(reason, 0.0) + dur
 
     # Подсказку whisper модель выдаёт за расшифровку, когда звук короткий или неразборчивый.
     # В сессии клиента 09.10 так пролезли 24 реплики «おわらび、デッドロック。» — это слово
@@ -260,6 +287,8 @@ class Qwen3ASRTranscriber:
         self._model = None
         self._hallucination_re = re.compile("|".join(HALLUCINATION_PATTERNS), re.IGNORECASE)
         self._ja_short_re = re.compile("|".join(JA_SHORT_HALLUCINATIONS))
+        self.last_reject: str = ""          # как у WhisperTranscriber; кусков фразы этот движок не отдаёт
+        self.last_drops: dict = {}
 
     def load(self) -> None:
         import torch
@@ -280,15 +309,19 @@ class Qwen3ASRTranscriber:
             self.load()
         lang = None if self.language == "auto" else QWEN_LANG.get(self.language, self.language)
         audio = np.asarray(audio, dtype=np.float32)
+        self.last_reject = ""
         results = self._model.transcribe(audio=(audio, sample_rate), language=lang)
-        if not results:
+        text = (results[0].text or "").strip() if results else ""
+        if not text:
+            self.last_reject = REJECT_EMPTY
             return None
-        text = (results[0].text or "").strip()
-        if not text or WhisperTranscriber._is_repetition(text):
+        if WhisperTranscriber._is_repetition(text):
+            self.last_reject = REJECT_LOOP
             return None
         if self._hallucination_re.search(text) or (
             len(text) <= JA_SHORT_MAX_CHARS and self._ja_short_re.search(text)
         ):
+            self.last_reject = REJECT_HALLUCINATION
             return None
         return TranscriptionResult(
             text=text,
