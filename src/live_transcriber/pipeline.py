@@ -7,7 +7,9 @@ import queue
 import signal
 import sys
 import threading
+import time
 import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -18,12 +20,28 @@ from .config import AppConfig
 from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
+from .session_stats import SessionStats
 from .speaker import SpeakerEmbedder, VoiceEnroller, VoiceProfile
 from .twitch_chat import TwitchChat, tts_duration_s
-from .transcriber import WhisperTranscriber, TranscriptionResult, make_transcriber
+from .transcriber import REJECT_EMPTY, WhisperTranscriber, TranscriptionResult, make_transcriber
 from .translator import NLLBTranslator
 from .vad import SileroVAD, SpeechSegment
 from .source_monitor import SourceMonitor
+
+SILENCE_DB = -50.0     # тише — не распознаём (тот же порог, что у Discord-переводчика)
+
+
+def _rms_db(audio) -> float:
+    a = np.asarray(audio, dtype=np.float32)
+    return 20 * np.log10(float(np.sqrt((a * a).mean())) + 1e-9) if a.size else -120.0
+
+
+@dataclass
+class _Job:
+    """Фраза в очереди на распознавание: когда VAD её отдал и не промежуточный ли это кусок."""
+    segment: SpeechSegment
+    interim: bool = False
+    queued_at: float = field(default_factory=time.perf_counter)
 
 
 def _suppress_warnings() -> None:
@@ -92,6 +110,13 @@ class Pipeline:
         self._chat: Optional[TwitchChat] = None
         self._t0_wall: float = 0.0
         self.chat_hits: int = 0
+        # Итоги сессии: задержка от конца речи до субтитра и что выкинуто по дороге (session_stats.py).
+        # Стрим 09.10 показал ~45% сказанного, а где терялось остальное, в файле сессии не было
+        self.stats = SessionStats()
+        self._lost_frames_s: float = 0.0          # кадры, не влезшие в очередь VAD
+        # Промежуточные субтитры длинных фраз (_interim): ключи фраз, у которых уже показан итог
+        self._interim_done: set = set()
+        self.interims_shown: int = 0
 
         # Потоки
         self._vad_thread: Optional[threading.Thread] = None
@@ -132,6 +157,9 @@ class Pipeline:
         # короткая, ускорять нечего, а ошибка детектора рубит речь на огрызки — проверено 08.10
         from .turn_detector import make_turn_detector
         self._turn = make_turn_detector(cfg.vad, log=self._print_status)
+        # Промежуточные субтитры: 09.10 треть речи стримерши шла кусками от 4.5 до 10 с, и субтитр
+        # ждал конца куска. Только на оверлее — без него показывать их негде
+        interim_s = float(getattr(cfg.overlay, "interim_s", 0.0) or 0.0) if cfg.overlay.enabled else 0.0
         self._vad = SileroVAD(
             threshold=cfg.vad.threshold,
             min_speech_s=cfg.vad.min_speech_s,
@@ -142,6 +170,8 @@ class Pipeline:
             sample_rate=cfg.audio.sample_rate,
             turn_detector=self._turn,
             turn_check_silence_s=cfg.vad.turn_check_silence_s,
+            interim_every_s=interim_s,
+            on_interim=self._on_interim if interim_s > 0 else None,
         )
 
         self._print_status(f"Загрузка ASR: {cfg.transcription.qwen_model if cfg.transcription.backend == 'qwen3-asr' else cfg.transcription.model}...")
@@ -331,6 +361,8 @@ class Pipeline:
             if t and t.is_alive():
                 t.join(timeout=2)
 
+        self._report()
+
         # Финализация
         if self._output:
             path = self._output.finalize()
@@ -346,6 +378,21 @@ class Pipeline:
                     self._print_status(f"Текст: {txt_path}")
                 except Exception:
                     pass
+
+    def _report(self) -> None:
+        """Итоги сессии в лог и в JSON (поле stats): задержка субтитра и куда делась речь."""
+        stats = getattr(self, "stats", None)
+        if stats is None:
+            return
+        vad = self._vad
+        if vad is not None and getattr(vad, "short_dropped_s", 0.0):
+            stats.add_drop(f"обрывки короче {vad.min_speech_s:g} с", vad.short_dropped_s, count=vad.short_dropped)
+        if self._lost_frames_s:
+            stats.add_drop("кадры не влезли в очередь", self._lost_frames_s, count=0)
+        for line in stats.summary(interims=self.interims_shown, peer_title="Речь стрима"):
+            self._print_status(line)
+        if self._output:
+            self._output.meta["stats"] = stats.as_dict(interims=self.interims_shown)
 
     def wait(self) -> None:
         """Ожидает завершения (Ctrl+C или Q)."""
@@ -422,12 +469,14 @@ class Pipeline:
 
     def _on_audio_frame(self, frame: np.ndarray) -> None:
         """Callback от AudioCapture — кладёт фрейм в очередь VAD."""
+        sec = len(frame) / self.config.audio.sample_rate
         if self._paused:
+            self.stats.paused_s += sec
             return
         try:
             self._audio_queue.put_nowait(frame)
         except queue.Full:
-            pass
+            self._lost_frames_s += sec          # VAD не успевает: звук пропадает, пишем в итоги
 
     def _vad_loop(self) -> None:
         """Поток VAD: читает фреймы, детектит речь, отправляет сегменты."""
@@ -464,29 +513,128 @@ class Pipeline:
                 if self._debug:
                     dur = segment.end_time - segment.start_time
                     self._print_status(f"  VAD: segment {dur:.1f}s")
-                try:
-                    self._speech_queue.put(segment, timeout=1.0)
-                except queue.Full:
-                    pass
+                self._enqueue(segment)
+
+    def _enqueue(self, segment: SpeechSegment) -> None:
+        try:
+            self._speech_queue.put(_Job(segment), timeout=1.0)
+        except queue.Full:
+            # Распознавание не успевает за речью — фраза пропадает. Раньше молча
+            self._drop("очередь переполнена", segment.end_time - segment.start_time)
 
     def _worker_loop(self) -> None:
         """Поток обработки: транскрибация + диаризация."""
         while self._running:
             try:
-                segment = self._speech_queue.get(timeout=0.1)
+                job = self._speech_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
 
-            if segment is None:
+            if job is None:
                 break
+            picked = time.perf_counter()
+            try:
+                if not isinstance(job, _Job):
+                    self._process_segment(job)                   # голый сегмент — как раньше
+                elif job.interim:
+                    self._interim(job.segment)
+                else:
+                    self._process_segment(job.segment, queued_at=job.queued_at, picked_at=picked)
+            except Exception as e:  # noqa: BLE001
+                # Раньше исключение здесь молча убивало поток: субтитры кончались до конца стрима
+                self._print_status(f"ошибка обработки фразы: {type(e).__name__}: {e}")
 
-            self._process_segment(segment)
-
-    def _process_segment(self, segment: SpeechSegment) -> None:
+    def _process_segment(self, segment: SpeechSegment, queued_at: Optional[float] = None,
+                         picked_at: Optional[float] = None) -> None:
         """Транскрибирует и диаризирует один сегмент."""
         if not self._running:
             return
+        # Запись для итогов: «конец речи» = момент, когда VAD отдал фразу, минус прождённая тишина
+        now = time.perf_counter()
+        queued = queued_at if queued_at is not None else now
+        tail = float(getattr(segment, "tail_s", 0.0) or 0.0)
+        rec = {"t": round(float(segment.start_time), 1), "wait_s": tail,
+               "queue_s": max(0.0, (picked_at or now) - queued), "_end": queued - tail}
+        # Ключ фразы — по началу ДО обрезки чужого голоса: по нему итог встанет на место промежуточного
+        key = self._phrase_key(segment)
 
+        segment = self._screen(segment, final=True)
+        if segment is None:
+            return
+        rec["dur"] = segment.end_time - segment.start_time
+
+        t_asr = time.perf_counter()
+        result = self._transcriber.transcribe(
+            audio=segment.audio,
+            sample_rate=segment.sample_rate,
+            start_time=segment.start_time,
+            end_time=segment.end_time,
+        )
+        rec["asr_s"] = time.perf_counter() - t_asr
+        if result is None:
+            self._drop(getattr(self._transcriber, "last_reject", "") or REJECT_EMPTY, rec["dur"])
+            return
+        # Фраза осталась, но куски её whisper отсеял (низкая уверенность, петля повторов)
+        for reason, sec in (getattr(self._transcriber, "last_drops", None) or {}).items():
+            self._drop(reason, sec)
+            rec["dur"] = max(0.0, rec["dur"] - sec)
+
+        # Диаризация: source monitor + pitch/energy (или один говорящий)
+        if self.config.diarization.enabled:
+            speaker = self._diarizer.identify(
+                audio=segment.audio,
+                sample_rate=segment.sample_rate,
+                timestamp=segment.start_time,
+            )
+        else:
+            speaker = "Stream"
+
+        # Перевод: ошибка переводчика не должна ронять транскрибацию
+        translation = ""
+        if self._translator is not None:
+            t_tr = time.perf_counter()
+            try:
+                translation = self._translator.translate(result.text)
+                err = getattr(self._translator, "last_error", "")
+                if not translation and err and err != self._last_mt_error:
+                    self._last_mt_error = err
+                    self._print_status(f"Перевод не удался: {err}")
+            except Exception as e:  # noqa: BLE001
+                if self._debug:
+                    self._print_status(f"  MT error: {e}")
+            rec["tr_s"] = time.perf_counter() - t_tr
+
+        speaker_segment = SpeakerSegment(
+            text=result.text,
+            speaker=speaker,
+            start_time=result.start_time,
+            end_time=result.end_time,
+            language=result.language,
+            confidence=result.confidence,
+            translation=translation if translation != result.text else "",
+        )
+        self._output.add_segment(speaker_segment)
+
+        if self._overlay is not None and self._overlay.alive:
+            # С ключом фразы: если её начало уже висит промежуточным субтитром, итог встанет на его место
+            self._overlay.push(speaker_segment.translation or result.text, result.text, key=key)
+            if len(self._interim_done) > 2000:
+                self._interim_done.clear()
+            self._interim_done.add(key)
+        rec["shown_s"] = time.perf_counter() - rec["_end"]
+        self.stats.add("peer", rec)
+
+        if self._on_segment is not None:
+            try:
+                self._on_segment(speaker_segment)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _screen(self, segment: SpeechSegment, final: bool = True) -> Optional[SpeechSegment]:
+        """Фильтры до whisper: озвучка чата и чужой голос. Возвращает сегмент (возможно, обрезанный
+        по краям) или None — выкинут. final=False — промежуточный кусок: ничего не печатаем и не
+        считаем, запись голоса не трогаем (пока она идёт, промежуточных субтитров нет)."""
+        dur = segment.end_time - segment.start_time
         # Чат Twitch: сообщение пришло → через delay_s бот читает его на стриме. Если сегмент попадает
         # в это окно — он «чатовый»: порог голоса ужесточаем, а без профиля просто выкидываем.
         chat_suspect = False
@@ -504,24 +652,29 @@ class Pipeline:
                     chat_suspect = True
                     break
             if chat_suspect:
-                self.chat_hits += 1
+                if final:
+                    self.chat_hits += 1
                 thr_shift = tw.threshold_boost
                 if self._profile is None or not self.config.speaker.enabled:
                     if tw.drop_without_profile:
-                        self.dropped_segments += 1
-                        self._print_status(f"· пропуск {segment.end_time - segment.start_time:.1f}с: озвучка чата")
-                        return
+                        if final:
+                            self.dropped_segments += 1
+                            self._drop("озвучка чата", dur)
+                            self._print_status(f"· пропуск {dur:.1f}с: озвучка чата")
+                        return None
             else:
                 thr_shift = -tw.threshold_relax
 
         # Отпечаток голоса: запись профиля и/или фильтр. Считаем до whisper — экономим GPU
         if self._embedder is not None and (self._enroller is not None or
                                            (self._profile is not None and self.config.speaker.enabled)):
+            if self._enroller is not None and not final:
+                return None
             try:
                 emb = self._embedder.embed(segment.audio)
             except Exception as e:  # noqa: BLE001
                 emb = None
-                if self._debug:
+                if self._debug and final:
                     self._print_status(f"  speaker error: {e}")
             if self._enroller is not None:
                 if emb is not None:
@@ -530,73 +683,91 @@ class Pipeline:
                 if self._enroller.done:
                     self._finish_enroll()
             elif (self._profile is not None and self.config.speaker.enabled and emb is not None
-                  and (segment.end_time - segment.start_time) >= self.config.speaker.min_check_s):
-                dur = segment.end_time - segment.start_time
+                  and dur >= self.config.speaker.min_check_s):
                 thr = min(0.9, max(0.1, self._profile.threshold + thr_shift))
                 kept, a, b, sim = self._profile.trim(self._embedder, segment.audio, thr)
                 if kept is None:
-                    self.dropped_segments += 1
-                    tag = ", чат" if chat_suspect else ""
-                    self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {thr:.2f}{tag}")
-                    return
+                    if final:
+                        self.dropped_segments += 1
+                        self._drop("чужой голос", dur)
+                        tag = ", чат" if chat_suspect else ""
+                        self._print_status(f"· пропуск {dur:.1f}с, похожесть {sim:.2f} < {thr:.2f}{tag}")
+                    return None
                 cut = dur - (b - a)
                 if cut >= 0.8:
                     # Обрезали чужой голос по краям: whisper получит только стримера
-                    self._print_status(f"· обрезано {cut:.1f}с чужого голоса из {dur:.1f}с")
+                    if final:
+                        self._drop("чужой голос по краям", cut)
+                        self._print_status(f"· обрезано {cut:.1f}с чужого голоса из {dur:.1f}с")
                     segment = SpeechSegment(audio=kept, start_time=segment.start_time + a,
                                             end_time=segment.start_time + b, sample_rate=segment.sample_rate)
+        return segment
 
-        result = self._transcriber.transcribe(
-            audio=segment.audio,
-            sample_rate=segment.sample_rate,
-            start_time=segment.start_time,
-            end_time=segment.end_time,
-        )
-        if result is None:
+    def _drop(self, reason: str, seconds: float) -> None:
+        """Речь выкинута до субтитра — в итоги сессии (раньше пропадала молча)."""
+        stats = getattr(self, "stats", None)
+        if stats is not None:
+            stats.add_drop(reason, seconds)
+
+    @staticmethod
+    def _phrase_key(segment: SpeechSegment) -> tuple:
+        """Фраза: промежуточные куски и итог начинаются в один момент (vad._speech_start)."""
+        return ("stream", round(float(segment.start_time), 3))
+
+    # ------------------------------------------------- промежуточные субтитры
+    def _on_interim(self, segment: SpeechSegment) -> None:
+        """Начало длинной фразы от VAD: показать субтитр, не дожидаясь конца.
+
+        Лучшее усилие: если рабочий поток занят (в очереди ждёт итоговая фраза), кусок пропускаем —
+        промежуточный субтитр не имеет права задерживать настоящие. Зовётся из потока VAD.
+        """
+        ov = self._overlay
+        if ov is None or not getattr(ov, "alive", False) or self._paused:
             return
+        if not self._speech_queue.empty() or _rms_db(segment.audio) < SILENCE_DB:
+            return
+        try:
+            self._speech_queue.put_nowait(_Job(segment, interim=True))
+        except queue.Full:
+            pass
 
-        # Диаризация: source monitor + pitch/energy (или один говорящий)
-        if self.config.diarization.enabled:
-            speaker = self._diarizer.identify(
-                audio=segment.audio,
-                sample_rate=segment.sample_rate,
-                timestamp=segment.start_time,
-            )
-        else:
-            speaker = "Stream"
+    def _interim(self, segment: SpeechSegment) -> None:
+        """Промежуточный субтитр: whisper и перевод сказанного на сейчас — только на экран.
 
-        # Перевод: ошибка переводчика не должна ронять транскрибацию
-        translation = ""
+        Следов не оставляет: память расшифровщика откатывается (иначе фильтр повторов выбросил бы
+        итог, совпавший с куском), перевод не идёт в контекст (commit=False), в файл сессии и итоги
+        не пишется. Фильтры чата и голоса — те же, что у итога: иначе на экране мелькала бы
+        озвучка чата, которую итог потом выкинет. Итоговый субтитр той же фразы заменит строку.
+        """
+        key = self._phrase_key(segment)
+        ov = self._overlay
+        if (key in self._interim_done or not self._speech_queue.empty()
+                or ov is None or not getattr(ov, "alive", False)):
+            return                      # фраза уже закончилась или ждут дела поважнее
+        segment = self._screen(segment, final=False)
+        if segment is None:
+            return
+        tr_ = self._transcriber
+        saved_last = getattr(tr_, "_last_text", None)
+        try:
+            res = tr_.transcribe(audio=segment.audio, sample_rate=segment.sample_rate,
+                                 start_time=segment.start_time, end_time=segment.end_time)
+        finally:
+            if saved_last is not None:
+                tr_._last_text = saved_last
+        if res is None or not res.text.strip() or key in self._interim_done:
+            return
+        text = ""
         if self._translator is not None:
             try:
-                translation = self._translator.translate(result.text)
-                err = getattr(self._translator, "last_error", "")
-                if not translation and err and err != self._last_mt_error:
-                    self._last_mt_error = err
-                    self._print_status(f"Перевод не удался: {err}")
-            except Exception as e:  # noqa: BLE001
-                if self._debug:
-                    self._print_status(f"  MT error: {e}")
-
-        speaker_segment = SpeakerSegment(
-            text=result.text,
-            speaker=speaker,
-            start_time=result.start_time,
-            end_time=result.end_time,
-            language=result.language,
-            confidence=result.confidence,
-            translation=translation if translation != result.text else "",
-        )
-        self._output.add_segment(speaker_segment)
-
-        if self._overlay is not None and self._overlay.alive:
-            self._overlay.push(speaker_segment.translation or result.text, result.text)
-
-        if self._on_segment is not None:
-            try:
-                self._on_segment(speaker_segment)
+                # NLLB контекста не помнит и commit не знает; LLM — помнит, черновик туда не пишем
+                tr = self._translator
+                text = tr.translate(res.text, commit=False) if hasattr(tr, "remember") else tr.translate(res.text)
             except Exception:  # noqa: BLE001
-                pass
+                text = ""
+        if key not in self._interim_done and ov.alive:
+            ov.push(text or res.text, res.text if text else "", key=key, interim=True)
+            self.interims_shown += 1
 
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:

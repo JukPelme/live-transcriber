@@ -148,7 +148,8 @@ class SessionStats:
             out.append(f"  Речь: до субтитров дошло {sp['shown_s']:.0f} с из {sp['shown_s'] + sp['dropped_s']:.0f}"
                        + (f" ({sp['shown_share']:.0%})" if sp["shown_share"] is not None else "")
                        + ". Выкинуто по дороге:")
-            out.append("    " + " · ".join(f"{k} {v['s']:.0f} с ({v['n']})" for k, v in d["dropped"].items()))
+            out.append("    " + " · ".join((f"{k} {v['s']:.0f} с" if v["s"] >= 10 else f"{k} {v['s']:.1f} с")
+                                          + (f" ({v['n']})" if v["n"] else "") for k, v in d["dropped"].items()))
         if d.get("paused_s"):
             out.append(f"  На паузе: {d['paused_s']:.0f} с (не потеря — захват стоял)")
         if d["net"]:

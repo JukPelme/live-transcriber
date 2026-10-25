@@ -248,6 +248,9 @@ class OverlayConfig:
     # одинаковые плашки не различить — какая чья. Цвет в формате #rrggbb
     badge_text: str = "субтитры"
     badge_color: str = "#c8ff4d"
+    # Стрим: пока стример говорит длинную фразу, каждые N секунд показывать перевод уже сказанного
+    # (тусклее, с «…»), итог встаёт на его место. 0 = выключено. В Discord — discord.peer_interim_s
+    interim_s: float = 0.0
 
 
 @dataclass
