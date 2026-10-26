@@ -214,7 +214,7 @@ class Pipeline:
             if self._translator.last_error:
                 self._print_status(f"ВНИМАНИЕ: {self._translator.last_error}")
             else:
-                self._print_status(f"LLM модель: {self._translator.model}")
+                self._print_status(f"LLM модель: {self._mt_name()}")
         elif cfg.translation.enabled:
             self._print_status(f"Загрузка переводчика {cfg.translation.model} "
                                f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
@@ -318,6 +318,26 @@ class Pipeline:
         if self._overlay is not None:
             keys += "  [O] показать/скрыть оверлей"
         self._print_status(f"Запущено! Клавиши: {keys}\n")
+        # Что работает — в итоги сессии и JSON: модель стримового переводчика 09.10 нигде не записана
+        t, spk = cfg.transcription, cfg.speaker
+        asr = t.qwen_model if t.backend == "qwen3-asr" else f"{t.model} ({t.compute_type})"
+        on = self._profile is not None and spk.enabled
+        self.stats.setup = {
+            "распознавание": asr,
+            "перевод": self._mt_name() if self._translator is not None else "выкл",
+            "словарь игры": cfg.translation.game or "нет",
+            "фильтр голоса": f"{self._profile.name}, порог {spk.threshold:.2f}" if on else "выкл",
+            "промежуточные субтитры": f"каждые {interim_s:g} с" if interim_s else "выкл",
+        }
+
+    def _mt_name(self) -> str:
+        """«google/gemini-3.5-flash-lite через google-ai-studio» — что на самом деле переводит."""
+        tr, t = self._translator, self.config.translation
+        if t.backend != "llm":
+            return f"NLLB {t.model.split('/')[-1]}"
+        name = getattr(tr, "model", "") or "первая модель сервера"
+        prov = getattr(tr, "provider", "")
+        return name + (f" через {prov}" if prov and "openrouter.ai" in str(getattr(tr, "base_url", "")) else "")
 
     def stop(self) -> None:
         """Останавливает пайплайн. Не зависает."""

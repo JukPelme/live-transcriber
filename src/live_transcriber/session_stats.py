@@ -51,6 +51,9 @@ class SessionStats:
         # ~45% сказанного, а куда делось остальное, не видно: фильтры выкидывали речь молча
         self.drops: dict = {}
         self.paused_s: float = 0.0        # сколько секунд захват стоял на паузе (это не потеря)
+        # Что работало: модели, провайдер, словарь, фильтры — подпись → значение. Без этого по файлу
+        # сессии не понять, чем переводили: модель стримового переводчика 09.10 нигде не записана
+        self.setup: dict = {}
 
     def add_drop(self, reason: str, seconds: float, count: int = 1) -> None:
         with self._lock:
@@ -86,6 +89,8 @@ class SessionStats:
                                "shown_share": round(kept / (kept + lost), 3) if kept + lost else None}
         if self.paused_s:
             extra["paused_s"] = round(self.paused_s, 1)
+        if self.setup:
+            extra["setup"] = dict(self.setup)
         return {
             "minutes": round((time.time() - self.t0) / 60, 1),
             "mine": {"phrases": len(mine), "voice_s_median": _med(voice),
@@ -152,11 +157,37 @@ class SessionStats:
                                           + (f" ({v['n']})" if v["n"] else "") for k, v in d["dropped"].items()))
         if d.get("paused_s"):
             out.append(f"  На паузе: {d['paused_s']:.0f} с (не потеря — захват стоял)")
+        if d.get("setup"):
+            out.append("  Работало: " + " · ".join(f"{k} {v}" for k, v in d["setup"].items() if v))
         if d["net"]:
             out.append("  " + net_line(d["net"]))
         if len(out) == 1:
             out.append("  фраз не было")
         return out
+
+    def live_line(self, last: int = 30) -> str:
+        """Короткая строка для окна во время работы: через сколько появляется субтитр (медиана
+        последних фраз), сколько речи дошло до экрана и что съело больше всего. Обрывки VAD и
+        потерянные кадры досчитываются только в конце — здесь их нет."""
+        with self._lock:
+            peer = list(self.peer)
+            drops = dict(self.drops)
+        if not peer and not drops:
+            return "ждём речь…"
+        parts = []
+        shown = [r.get("shown_s") for r in peer[-last:] if r.get("shown_s") is not None]
+        if shown:
+            parts.append(f"субтитр через {statistics.median(shown):.1f} с")
+        kept = sum(r.get("dur", 0.0) for r in peer)
+        lost = sum(s for _, s in drops.values())
+        if kept + lost > 0:
+            parts.append(f"до экрана дошло {kept / (kept + lost):.0%} речи")
+        if drops:
+            reason, (_, sec) = max(drops.items(), key=lambda kv: kv[1][1])
+            parts.append(f"больше всего выкинуто: {reason} {sec:.0f} с")
+        else:
+            parts.append("потерь нет")
+        return " · ".join(parts)
 
 
 # ---------------------------------------------------------------------- сеть

@@ -411,6 +411,20 @@ class VoiceTranslator:
                         self._on_status(f"Запасной голос: VOICEVOX {vv.resolved_name}")
             self._speaker_thread = threading.Thread(target=self._speaker, daemon=True, name="discord-speaker")
             self._speaker_thread.start()
+        # Что работает — в итоги сессии и JSON: окно перекрывает пресет, и по файлу должно быть видно,
+        # какими моделями переводили на самом деле
+        tts = self._tts
+        self.stats.setup = {
+            "распознавание": cfg.transcription.model,
+            "субтитры": (f"{self._translator.model}{_provider_note(self._translator)}"
+                         if self._translator is not None else "выкл"),
+            "твоя речь": f"{self._to_ja.model}{_provider_note(self._to_ja)}" if self._to_ja is not None else "выкл",
+            "голос": (f"{getattr(tts, 'resolved_name', '') or d.tts_backend}"
+                      + (", поток" if d.tts_streaming else ", целиком")) if tts is not None else "выкл",
+            "различение голосов": "вкл" if self._diar is not None else "выкл",
+            "словарь игры": cfg.translation.game or "нет",
+            "общий контекст": f"субтитры {sub_n}, голос {voice_n}",
+        }
         self._output = SessionOutput(output_dir=cfg.output.dir, filename_template="discord_%Y%m%d_%H%M%S.json",
                                      console=False, rich_console=False)
         if self._overlay is not None:
