@@ -312,8 +312,11 @@ def overlay_config(base: dict, mine: dict) -> tuple[dict, list[str]]:
     return out, changed
 
 
-def load_config(path: str | Path = "config.yaml") -> AppConfig:
-    """Загружает конфиг из YAML-файла, дополняя дефолтами. Личный config-my-*.yaml — поверх пресета."""
+def load_config(path: str | Path = "config.yaml", resolve_device: bool = True) -> AppConfig:
+    """Загружает конфиг из YAML-файла, дополняя дефолтами. Личный config-my-*.yaml — поверх пресета.
+
+    resolve_device=False — не спрашивать torch про GPU: окну, которому нужны только значения по
+    умолчанию (модель, игра), незачем ждать несколько секунд импорта torch при открытии."""
     p = Path(path)
     if not p.exists():
         return AppConfig()
@@ -343,7 +346,7 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
 
 
     # auto device -> cuda/cpu
-    if "auto" in (cfg.transcription.device, cfg.translation.device):
+    if resolve_device and "auto" in (cfg.transcription.device, cfg.translation.device):
         try:
             import torch
             resolved = "cuda" if torch.cuda.is_available() else "cpu"

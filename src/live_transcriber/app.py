@@ -17,10 +17,32 @@ from pathlib import Path
 from .config import load_config
 
 SETTINGS_FILE = "app_settings.json"
+NO_GAME = "(нет)"
+OPENROUTER = "https://openrouter.ai/api/v1"
+OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"    # если в пресете не OpenRouter
 
 WHISPER_MODELS = ["large-v3-turbo", "large-v3", "medium", "small"]
 LANGS = ["ja", "ru", "en", "ko", "zh", "auto"]
 MT_MODELS = ["facebook/nllb-200-distilled-1.3B", "facebook/nllb-200-distilled-600M"]
+
+
+def resolve_llm(url: str, model: str, cfg) -> tuple[str, str]:
+    """Сервер и модель перевода из полей окна поверх пресета.
+
+    Пустой сервер — как в пресете. Пустая модель на сервере из пресета — модель пресета. Пустая
+    модель на OpenRouter — OPENROUTER_MODEL: раньше пустое поле означало «первая модель с сервера»,
+    а у OpenRouter это любая из сотен (26.10 — Kimi K3.1 Pro). На LM Studio пустая модель — как
+    раньше, загруженная там.
+    """
+    t = cfg.translation
+    url = (url or "").strip() or t.llm_base_url
+    model = (model or "").strip()
+    if not model:
+        if url.rstrip("/") == (t.llm_base_url or "").rstrip("/") and t.llm_model:
+            model = t.llm_model
+        elif "openrouter.ai" in url:
+            model = OPENROUTER_MODEL
+    return url, model
 
 # Палитра
 BG = "#1e1e1e"; BG2 = "#2a2a2a"; FG = "#e6e6e6"; DIM = "#9a9a9a"; ACCENT = "#c8ff4d"; RED = "#ff6b6b"
@@ -95,6 +117,7 @@ class App:
             "show_original": self.v_show_orig.get(),
             "domain": self.v_domain.get(),
             "names": self.v_names.get(),
+            "game": self.v_game.get(),
             "spk_on": self.v_spk_on.get(),
             "spk_profile": self.v_spk_profile.get(),
             "spk_thr": self.v_spk_thr.get(),
@@ -129,12 +152,21 @@ class App:
         self.v_tgt.set(s.get("tgt_lang", "ru"))
         self.v_mt_model.set(s.get("mt_model", MT_MODELS[0]))
         self.v_backend.set(s.get("backend", "llm"))
-        self.v_llm_url.set(s.get("llm_url", "http://localhost:1234/v1"))
-        self.v_llm_model.set(s.get("llm_model", ""))
+        # Сервер, модель и игра по умолчанию — из пресета. Раньше окно ставило LM Studio с пустой
+        # моделью и молча перекрывало ими пресет (OpenRouter + flash-lite через google-ai-studio)
+        preset = self._preset()
+        t = preset.translation if preset is not None else None
+        self.v_llm_url.set(s.get("llm_url") or (t.llm_base_url if t else "http://localhost:1234/v1"))
+        self.v_llm_model.set(s.get("llm_model", "") if "llm_model" in s else (t.llm_model if t else ""))
         self.v_overlay.set(s.get("overlay", True))
         self.v_show_orig.set(s.get("show_original", True))
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
+        from .game_terms import list_games
+        self.cb_game["values"] = [NO_GAME] + list_games(self.project_dir)
+        game = s.get("game")
+        self.v_game.set(game if game is not None else ((t.game if t else "") or NO_GAME))
+        self._refresh_help()
         self.v_spk_on.set(s.get("spk_on", False))
         self.v_spk_thr.set(float(s.get("spk_thr", 0.35)))
         self._refresh_profiles(s.get("spk_profile", ""))
@@ -179,6 +211,11 @@ class App:
         self.lbl_status.pack(side="left")
         self.lbl_gpu = ttk.Label(top, text="", style="Dim.TLabel")
         self.lbl_gpu.pack(side="right")
+        # Живые итоги раз в 5 с: через сколько субтитр, сколько речи дошло до экрана, что съело больше всего.
+        # Раньше это было видно только в итоге после Стопа
+        self.lbl_live = ttk.Label(self.root, text="", style="Dim.TLabel")
+        self.lbl_live.pack(fill="x", padx=10)
+        self._live_job = None
 
         btns = ttk.Frame(self.root); btns.pack(fill="x", **pad)
         self.btn_start = ttk.Button(btns, text="▶  Старт", style="Start.TButton", command=self._on_start)
@@ -213,6 +250,7 @@ class App:
 
         self.cb_config = ttk.Combobox(box, textvariable=self.v_config, state="readonly")
         row(0, "Конфиг", self.cb_config)
+        self.cb_config.bind("<<ComboboxSelected>>", lambda e: self._refresh_help())
         self.cb_device = ttk.Combobox(box, textvariable=self.v_device, state="readonly", values=["(по умолчанию)"])
         row(1, "Устройство вывода", self.cb_device)
         self.v_asr = tk.StringVar()
@@ -231,7 +269,7 @@ class App:
         row(4, "Перевод", tr)
         be = ttk.Frame(box)
         self.v_backend = tk.StringVar()
-        ttk.Radiobutton(be, text="LLM (LM Studio, с контекстом)", variable=self.v_backend, value="llm").pack(side="left")
+        ttk.Radiobutton(be, text="LLM (с контекстом)", variable=self.v_backend, value="llm").pack(side="left")
         ttk.Radiobutton(be, text="NLLB (без контекста)", variable=self.v_backend, value="nllb").pack(side="left", padx=12)
         row(5, "Движок перевода", be)
         self.v_llm_url = tk.StringVar(); self.v_llm_model = tk.StringVar()
@@ -252,6 +290,12 @@ class App:
         self.v_domain = tk.StringVar(); self.v_names = tk.StringVar()
         row(9, "Контекст стрима", ttk.Entry(box, textvariable=self.v_domain))
         row(10, "Имена и термины", ttk.Entry(box, textvariable=self.v_names))
+        # Словарь игры — только в перевод. Раньше стрим всегда шёл со словарём Deadlock из пресета,
+        # а на BOMBANANA он вредит: «アプラム» становилось героем «Абрамс»
+        self.v_game = tk.StringVar()
+        self.cb_game = ttk.Combobox(box, textvariable=self.v_game, state="readonly", width=20)
+        row(11, "Игра (словарь)", self.cb_game)
+        self.cb_game.grid(sticky="w")
         # Фильтр голоса стримера: чужие голоса (бот-озвучка чата, гости) не распознаются
         self.v_spk_on = tk.BooleanVar(); self.v_spk_profile = tk.StringVar(); self.v_spk_thr = tk.DoubleVar()
         sp = ttk.Frame(box)
@@ -264,7 +308,7 @@ class App:
         self.sb_thr.pack(side="left", padx=(2, 8))
         self.btn_enroll = ttk.Button(sp, text="Записать голос (20с)", command=self._on_enroll)
         self.btn_enroll.pack(side="left")
-        row(11, "Голос стримера", sp)
+        row(12, "Голос стримера", sp)
         # Чат Twitch по IRC: время сообщения → момент озвучки ботом
         self.v_tw_on = tk.BooleanVar(); self.v_tw_chan = tk.StringVar(); self.v_tw_delay = tk.DoubleVar(); self.v_tw_show = tk.BooleanVar()
         tw = ttk.Frame(box)
@@ -274,19 +318,10 @@ class App:
         ttk.Label(tw, text="задержка стрима, с").pack(side="left")
         ttk.Spinbox(tw, from_=0.0, to=15.0, increment=0.5, textvariable=self.v_tw_delay, width=5).pack(side="left", padx=(2, 8))
         ttk.Checkbutton(tw, text="показывать чат", variable=self.v_tw_show).pack(side="left")
-        row(12, "Twitch", tw)
-        ttk.Label(box, text="Контекст: кто говорит (пол!), о чём, игра — одной фразой. Имена: через запятую, "
-                            "по-японски, при желании «имя=перевод». Пусто = из yaml.\n"
-                            "LLM: LM Studio → Developer → Start Server. Модель пустая = первая с сервера. "
-                            "Во время игры: сервер https://openrouter.ai/api/v1, модель qwen/qwen3.5-9b, "
-                            "ключ из переменной окружения OPENROUTER_API_KEY — VRAM под LLM не нужна. "
-                            "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
-                            "Twitch: чат по IRC без токена; сообщение пришло → через «задержку» бот его читает → "
-                            "такие сегменты режутся жёстче. Работает только в живом эфире.\n"
-                            "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
-                            "Чужой голос вырезается ВНУТРИ сегмента (окна 1.5 с). Порог 0.35: мягко, 0.45: жёстко. Лог: «пропуск» / «обрезано».",
-                  style="Dim.TLabel", justify="left", wraplength=520).grid(
-            row=13, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
+        row(13, "Twitch", tw)
+        # Текст подсказки собирает _refresh_help: в нём модель из выбранного пресета
+        self.lbl_help = ttk.Label(box, text="", style="Dim.TLabel", justify="left", wraplength=520)
+        self.lbl_help.grid(row=14, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
@@ -359,6 +394,51 @@ class App:
     def _set_status(self, text: str, color: str = FG) -> None:
         self.lbl_status.configure(text=text, foreground=color)
 
+    def _preset(self):
+        """Выбранный конфиг (пресет и личный поверх) без полей окна; None — не прочитался.
+        Без проверки GPU: открытие окна не должно ждать импорта torch."""
+        try:
+            return load_config(self.project_dir / self.v_config.get(), resolve_device=False)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _refresh_help(self) -> None:
+        """Подсказка под настройками — с моделью перевода из выбранного пресета."""
+        p = self._preset()
+        t = p.translation if p is not None else None
+        if t is not None and t.llm_model:
+            prov = getattr(t, "llm_provider", "")
+            mt = t.llm_model + (f" через {prov}" if prov and "openrouter.ai" in t.llm_base_url else "")
+        elif t is not None and "openrouter.ai" not in t.llm_base_url:
+            mt = f"LM Studio ({t.llm_base_url}), модель — загруженная там"
+        else:
+            mt = OPENROUTER_MODEL
+        self.lbl_help.configure(text=(
+            "Контекст: кто говорит (пол!), о чём — одной фразой. Имена: через запятую, по-японски, "
+            "при желании «имя=перевод». Пусто = из yaml.\n"
+            f"Перевод: пустые поля = как в пресете, сейчас {mt}. На OpenRouter пустая модель = "
+            f"{OPENROUTER_MODEL}, ключ — в переменной окружения OPENROUTER_API_KEY. LM Studio: "
+            "Developer → Start Server.\n"
+            "Игра: словарь героев и объектов карты, только в перевод. На BOMBANANA выбирай bombanana: "
+            "словарь Deadlock там вредит.\n"
+            "Оверлей: тянуть за текст, колесо — размер, ПКМ — меню.\n"
+            "Twitch: чат по IRC без токена; сообщение пришло → через «задержку» бот его читает → "
+            "такие сегменты режутся жёстче. Работает только в живом эфире.\n"
+            "Голос: нажми «Записать» в момент, когда говорит только стример, ~20 с речи. "
+            "Чужой голос вырезается ВНУТРИ сегмента (окна 1.5 с). Порог 0.35: мягко, 0.45: жёстко. "
+            "Лог: «пропуск» / «обрезано»."))
+
+    def _show_live(self, stats) -> None:
+        self.lbl_live.configure(text="Сейчас: " + stats.live_line())
+
+    def _live_tick(self) -> None:
+        """Раз в 5 с — живые итоги из пайплайна, пока он работает."""
+        self._live_job = None
+        p = self.pipeline
+        if p is not None and self.running and getattr(p, "stats", None) is not None:
+            self._show_live(p.stats)
+            self._live_job = self.root.after(5000, self._live_tick)
+
     def _fill_devices(self) -> None:
         try:
             from .audio_capture import list_devices
@@ -409,8 +489,11 @@ class App:
             cfg.translation.tgt_lang = self.v_tgt.get().strip() or "ru"
             cfg.translation.model = self.v_mt_model.get().strip() or cfg.translation.model
             cfg.translation.backend = self.v_backend.get() or cfg.translation.backend
-            cfg.translation.llm_base_url = self.v_llm_url.get().strip() or cfg.translation.llm_base_url
-            cfg.translation.llm_model = self.v_llm_model.get().strip()
+            self._preset_llm = cfg.translation.llm_model           # для строки «в пресете …» при старте
+            cfg.translation.llm_base_url, cfg.translation.llm_model = resolve_llm(
+                self.v_llm_url.get(), self.v_llm_model.get(), cfg)
+        game = self.v_game.get().strip()
+        cfg.translation.game = "" if game in ("", NO_GAME) else game
         cfg.overlay.enabled = bool(self.v_overlay.get())
         cfg.overlay.show_original = bool(self.v_show_orig.get())
         cfg.twitch.enabled = bool(self.v_tw_on.get())
@@ -455,11 +538,16 @@ class App:
         self._set_status("Загрузка моделей…", ACCENT)
         mt = ""
         if cfg.translation.enabled:
-            mt = (f" → {cfg.translation.tgt_lang} (LLM {cfg.translation.llm_base_url})"
-                  if cfg.translation.backend == "llm"
-                  else f" → {cfg.translation.tgt_lang} ({cfg.translation.model.split('/')[-1]})")
+            t = cfg.translation
+            if t.backend == "llm":
+                preset = getattr(self, "_preset_llm", "")
+                mt = (f" → {t.tgt_lang} ({t.llm_model or 'первая модель сервера'}, {t.llm_base_url}"
+                      + (f"; в пресете {preset}" if preset and preset != t.llm_model else "") + ")")
+            else:
+                mt = f" → {t.tgt_lang} ({t.model.split('/')[-1]})"
         asr = cfg.transcription.qwen_model.split("/")[-1] if cfg.transcription.backend == "qwen3-asr" else cfg.transcription.model
-        self._append(f"Старт: {asr} / {cfg.transcription.language}{mt}", "status")
+        game = f", словарь {cfg.translation.game}" if cfg.translation.game else ""
+        self._append(f"Старт: {asr} / {cfg.transcription.language}{mt}{game}", "status")
 
         from .overlay import SubtitleOverlay
         from .pipeline import Pipeline
@@ -520,8 +608,12 @@ class App:
 
     def _llm_preset(self, which: str) -> None:
         if which == "openrouter":
-            self.v_llm_url.set("https://openrouter.ai/api/v1")
-            self.v_llm_model.set("qwen/qwen3.5-9b")
+            # Модель — как в пресете, если пресет на OpenRouter (раньше кнопка ставила qwen/qwen3.5-9b)
+            p = self._preset()
+            t = p.translation if p is not None else None
+            self.v_llm_url.set(OPENROUTER)
+            self.v_llm_model.set(t.llm_model if t is not None and "openrouter.ai" in t.llm_base_url
+                                 and t.llm_model else OPENROUTER_MODEL)
             if not os.environ.get("OPENROUTER_API_KEY"):
                 self._append("OPENROUTER_API_KEY не найден в переменных окружения: добавь и перезапусти приложение", "err")
             else:
@@ -631,8 +723,17 @@ class App:
             for b in (self.btn_pause, self.btn_marker):
                 b.configure(state="normal")
             self._refresh_overlay_button()
+            self.lbl_live.configure(text="Сейчас: ждём речь…")
+            if self._live_job is None:
+                self._live_job = self.root.after(5000, self._live_tick)
         elif kind == "stopped":
             self.btn_enroll.configure(text="Записать голос (20с)")
+            if self._live_job is not None:
+                self.root.after_cancel(self._live_job)
+                self._live_job = None
+            p = self.pipeline
+            if p is not None and getattr(p, "stats", None) is not None:
+                self.lbl_live.configure(text="За сессию: " + p.stats.live_line())
             self.running, self.starting = False, False
             self.pipeline = None
             self._set_status("Остановлено", FG)
