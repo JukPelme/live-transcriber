@@ -181,21 +181,19 @@ def check_window() -> int:
     import live_transcriber.app_discord as app
     bad = 0
 
-    class Var:
-        def __init__(self, v): self.v = v
-        def get(self): return self.v
-
+    # Поля окна — словарём, как их снимает _settings_dict при Старте (сборка конфига идёт в другом потоке)
     w = app.DiscordApp.__new__(app.DiscordApp)
     w.dir = ROOT
-    w.v_config, w.v_whisper, w.v_llm = Var("config-discord.yaml"), Var("large-v3-turbo"), Var("")
-    w.v_silence, w.v_tts, w.v_volume, w.v_turn = Var(0.8), Var("qwen"), Var(1.0), Var(True)
-    w.v_domain, w.v_names, w.v_game = Var(""), Var("わらび=Вараби, ボス"), Var("deadlock")
-    cfg = w._build_config()
+    w._post = lambda *a: None
+    s = {"config": "config-discord.yaml", "whisper": "large-v3-turbo", "llm_model": "", "my_silence": 0.8,
+         "tts": "qwen", "tts_volume": 1.0, "turn": True, "domain": "", "names": "わらび=Вараби, ボス",
+         "game": "deadlock"}
+    cfg = w._build_config(s)
     bad += ok(cfg.transcription.initial_prompt in ("", None) and cfg.translation.terms == "わらび=Вараби, ボス",
               f"окно: имена в перевод, whisper без подсказки (initial_prompt={cfg.transcription.initial_prompt!r})")
     bad += ok(cfg.translation.game == "deadlock", "окно: выбранная игра в конфиге")
-    w.v_game = Var(app.NO_GAME)
-    bad += ok(w._build_config().translation.game == "", "окно: «(нет)» — без словаря")
+    s["game"] = app.NO_GAME
+    bad += ok(w._build_config(s).translation.game == "", "окно: «(нет)» — без словаря")
     return bad
 
 

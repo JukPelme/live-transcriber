@@ -26,7 +26,58 @@ NO_GAME = "(нет)"
 
 WHISPER_MODELS = ["large-v3-turbo", "large-v3", "medium", "small"]
 TTS_BACKENDS = ["qwen", "voicevox"]
-LLM_MODELS = ["google/gemini-3.8-flash", "google/gemini-3.5-flash-lite", "qwen/qwen3.5-9b"]
+# Первой — быстрая: gemini-3.8-flash думает перед ответом, 08.10 у Димы ответ шёл больше 10 с
+LLM_MODELS = ["google/gemini-3.5-flash-lite", "google/gemini-3.8-flash", "qwen/qwen3.5-9b"]
+SLOW_MODELS = {"google/gemini-3.8-flash": "думает перед ответом: 08.10 ответ шёл больше 10 с"}
+
+
+def apply_window_settings(cfg, s: dict) -> list[str]:
+    """Настройки окна (discord_app_settings.json) поверх конфига; возвращает, что именно поменялось.
+
+    Одна функция для окна и для самопроверки: раньше SelftestDiscord брал только YAML, а окно
+    перекрывало его своей моделью, голосом и паузой — проверялось одно, а в разговоре работало другое.
+    Пустое поле и отсутствующий ключ не трогают конфиг (как в пресете).
+    """
+    notes = []
+    d, t = cfg.discord, cfg.translation
+
+    def put(obj, attr, value, label):
+        if getattr(obj, attr) != value:
+            notes.append(label)
+        setattr(obj, attr, value)
+
+    if (s.get("whisper") or "").strip():
+        put(cfg.transcription, "model", s["whisper"].strip(), f"whisper {s['whisper'].strip()}")
+    model = (s.get("llm_model") or "").strip()
+    if model:
+        put(d, "to_ja_model", model, f"перевод твоей речи {model}")
+        put(t, "llm_model", model, f"перевод собеседников {model}")
+    if (s.get("tts") or "").strip():
+        put(d, "tts_backend", s["tts"].strip(), f"голос {s['tts'].strip()}")
+    if s.get("my_silence") not in (None, ""):
+        put(d, "my_silence_s", float(s["my_silence"]), f"пауза конца фразы {float(s['my_silence']):g} с")
+    if s.get("tts_volume") not in (None, ""):
+        put(d, "tts_volume", float(s["tts_volume"]) or 1.0, f"громкость клона {float(s['tts_volume']):g}")
+    if "turn" in s:
+        put(cfg.vad, "turn_detection", bool(s["turn"]), "Smart Turn " + ("вкл" if s["turn"] else "выкл"))
+    if "tts_streaming" in s:
+        put(d, "tts_streaming", bool(s["tts_streaming"]), "клон " + ("потоком" if s["tts_streaming"] else "целиком"))
+    if "peer_diarization" in s:
+        put(d, "peer_diarization", bool(s["peer_diarization"]),
+            "различение голосов " + ("вкл" if s["peer_diarization"] else "выкл"))
+    domain = (s.get("domain") or "").strip()
+    if domain:
+        put(d, "to_ja_domain", domain, "своё «о чём разговор»")
+        t.domain = domain
+    # Имена — только в перевод (обе стороны), НЕ в initial_prompt whisper: подсказку whisper
+    # вставлял в текст вместо неразборчивого звука, 09.10 так пролезли 24 реплики
+    names = (s.get("names") or "").strip()
+    if names:
+        put(t, "terms", names, "свои имена и термины")
+    if "game" in s:
+        game = (s.get("game") or "").strip()
+        put(t, "game", "" if game in ("", NO_GAME) else game, f"словарь {game or NO_GAME}")
+    return notes
 
 BG = "#1e1e1e"; BG2 = "#2a2a2a"; FG = "#e6e6e6"; DIM = "#9a9a9a"; ACCENT = "#c8ff4d"; RED = "#ff6b6b"
 JA = "#7fd8ff"      # реплики собеседника
@@ -78,23 +129,34 @@ class DiscordApp:
                 return {}
         return {}
 
-    def _save_settings(self) -> None:
-        data = {
+    def _settings_dict(self) -> dict:
+        """Поля окна — то, что сохраняется в discord_app_settings.json и ложится поверх конфига."""
+        def num(var, default):
+            try:
+                return var.get()
+            except (ValueError, self.tk.TclError):
+                return default
+        return {
             "config": self.v_config.get(),
             "whisper": self.v_whisper.get(),
             "llm_model": self.v_llm.get(),
             "tts": self.v_tts.get(),
-            "my_silence": self.v_silence.get(),
-            "tts_volume": self.v_volume.get(),
+            "my_silence": num(self.v_silence, 0.8),
+            "tts_volume": num(self.v_volume, 1.0),
             "turn": bool(self.v_turn.get()),
+            "tts_streaming": bool(self.v_stream.get()),
+            "peer_diarization": bool(self.v_diar.get()),
             "domain": self.v_domain.get(),
             "names": self.v_names.get(),
             "game": self.v_game.get(),
             "overlay": bool(self.v_overlay.get()),
             "debug": bool(self.v_debug.get()),
         }
+
+    def _save_settings(self) -> None:
         try:
-            self._settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._settings_path().write_text(json.dumps(self._settings_dict(), ensure_ascii=False, indent=2),
+                                             encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
 
@@ -108,12 +170,21 @@ class DiscordApp:
                       "config-discord.yaml" if "config-discord.yaml" in configs else "")
         want = s.get("config") or preset
         self.v_config.set(want or (configs[0] if configs else ""))
-        self.v_whisper.set(s.get("whisper", "large-v3-turbo"))
-        self.v_llm.set(s.get("llm_model", LLM_MODELS[0]))
-        self.v_tts.set(s.get("tts", "qwen"))
-        self.v_silence.set(s.get("my_silence", 0.8))
-        self.v_volume.set(s.get("tts_volume", 1.0))
-        self.v_turn.set(s.get("turn", True))
+        # Чего нет в сохранённых настройках окна — из выбранного конфига (раньше модель по умолчанию
+        # была gemini-3.8-flash, а пресет на flash-lite). Без проверки GPU: окно не ждёт импорта torch
+        try:
+            cfg = load_config(self.dir / self.v_config.get(), resolve_device=False)
+        except Exception:  # noqa: BLE001
+            cfg = None
+        d = cfg.discord if cfg is not None else None
+        self.v_whisper.set(s.get("whisper") or (cfg.transcription.model if cfg else "large-v3-turbo"))
+        self.v_llm.set(s.get("llm_model") or (d.to_ja_model if d else LLM_MODELS[0]))
+        self.v_tts.set(s.get("tts") or (d.tts_backend if d else "qwen"))
+        self.v_silence.set(s.get("my_silence", d.my_silence_s if d else 0.8))
+        self.v_volume.set(s.get("tts_volume", d.tts_volume if d else 1.0))
+        self.v_turn.set(s.get("turn", cfg.vad.turn_detection if cfg else True))
+        self.v_stream.set(s.get("tts_streaming", d.tts_streaming if d else False))
+        self.v_diar.set(s.get("peer_diarization", d.peer_diarization if d else False))
         self.v_domain.set(s.get("domain", ""))
         self.v_names.set(s.get("names", ""))
         # Словарь игры: что выбрано в окне, а при первом запуске — что стоит в конфиге
@@ -121,10 +192,7 @@ class DiscordApp:
         self.cb_game["values"] = [NO_GAME] + list_games(self.dir)
         game = s.get("game")
         if game is None:
-            try:
-                game = load_config(self.dir / self.v_config.get()).translation.game or NO_GAME
-            except Exception:  # noqa: BLE001
-                game = NO_GAME
+            game = (cfg.translation.game if cfg else "") or NO_GAME
         self.v_game.set(game or NO_GAME)
         self.v_overlay.set(s.get("overlay", True))
         self.v_debug.set(s.get("debug", False))
@@ -141,6 +209,12 @@ class DiscordApp:
         st.configure("TButton", background=BG2, foreground=FG, padding=6)
         st.configure("TCheckbutton", background=BG, foreground=FG)
         st.configure("TLabel", background=BG, foreground=FG)
+        # Списки только для выбора (конфиг, whisper, голос, игра) в теме clam рисовались белым текстом
+        # на светло-сером фоне — почти не читались. Как в окне стрима: тёмное поле, светлый текст
+        st.configure("TCombobox", fieldbackground=BG2, background=BG2, foreground=FG, arrowcolor=FG)
+        st.map("TCombobox", fieldbackground=[("readonly", BG2)], foreground=[("readonly", FG)])
+        self.root.option_add("*TCombobox*Listbox.background", BG2)
+        self.root.option_add("*TCombobox*Listbox.foreground", FG)
 
         top = ttk.Frame(self.root)
         top.pack(fill="x", padx=10, pady=(10, 6))
@@ -202,21 +276,32 @@ class DiscordApp:
                                                              width=20))
         self.cb_game.grid(sticky="w")
 
+        # Раньше только в YAML, и для самопроверки их приходилось включать руками в личном конфиге
+        self.v_stream = tk.BooleanVar()
+        self.v_diar = tk.BooleanVar()
+        extra = ttk.Frame(box)
+        ttk.Checkbutton(extra, text="клон потоком (заговорит раньше)", variable=self.v_stream).pack(side="left")
+        ttk.Checkbutton(extra, text="различать голоса собеседников [1]/[2]",
+                        variable=self.v_diar).pack(side="left", padx=(14, 0))
+        row(6, "Включить", extra)
+
         self.v_overlay = tk.BooleanVar()
         self.v_debug = tk.BooleanVar()
         flags = ttk.Frame(box)
         ttk.Checkbutton(flags, text="субтитры поверх экрана", variable=self.v_overlay).pack(side="left")
         ttk.Checkbutton(flags, text="тех. подробности в консоль (тайминги, уровни)",
                         variable=self.v_debug).pack(side="left", padx=(14, 0))
-        row(6, "Показ", flags)
+        row(7, "Показ", flags)
 
         hint = ("Собеседник → русские субтитры, твоя речь → японская озвучка в микрофон.\n"
                 "«О чём разговор» — одной фразой: кто говорит (пол!), во что играете.\n"
                 "«Имена и термины» — по-японски через запятую, можно «имя=перевод». Идут только в перевод,\n"
                 "в обе стороны (скажешь «Вараби» — клон скажет わらび); в распознавание не подставляются.\n"
                 "«Игра» — словарь героев и объектов карты из папки glossaries (тоже только в перевод).\n"
+                "«Различать голоса» — номер собеседника в субтитрах, нужен onnxruntime-gpu.\n"
+                "Самопроверка (SelftestDiscord.bat) берёт настройки этого окна: проверяется то, что включено здесь.\n"
                 "Уровни звука и тайминги идут в консоль, не сюда. Нужны — поставь галку и смотри окно консоли.")
-        ttk.Label(box, text=hint, foreground=DIM, justify="left").grid(row=7, column=0, columnspan=2,
+        ttk.Label(box, text=hint, foreground=DIM, justify="left").grid(row=8, column=0, columnspan=2,
                                                                       sticky="w", pady=(6, 2))
 
         self.status = ttk.Label(self.root, text="готов", foreground=DIM)
@@ -283,7 +368,7 @@ class DiscordApp:
         """
         try:
             v = float(self.v_volume.get())
-        except (ValueError, tk.TclError):
+        except (ValueError, self.tk.TclError):      # было tk.TclError — имени tk тут нет, падало NameError
             return
         player = getattr(self._vt, "player", None) if self._vt is not None else None
         if player is not None and v > 0:
@@ -294,36 +379,26 @@ class DiscordApp:
         self._q.put((kind, payload))
 
     # ----------------------------------------------------------------- запуск
-    def _build_config(self):
-        cfg = load_config(self.dir / self.v_config.get())
-        cfg.transcription.model = self.v_whisper.get()
+    def _build_config(self, s: dict):
+        """Конфиг + настройки окна (s — _settings_dict, снятый в потоке окна при Старте)."""
+        cfg = load_config(self.dir / (s.get("config") or self.v_config.get()))
+        preset = cfg.discord.to_ja_model
+        apply_window_settings(cfg, s)
         cfg.discord.mode = "local"
-        cfg.discord.my_silence_s = float(self.v_silence.get())
-        cfg.discord.tts_backend = self.v_tts.get()
-        cfg.discord.tts_volume = float(self.v_volume.get() or 1.0)
-        cfg.vad.turn_detection = bool(self.v_turn.get())
-        model = self.v_llm.get().strip()
-        if model:
-            cfg.discord.to_ja_model = model
-            cfg.translation.llm_model = model
-        domain = self.v_domain.get().strip()
-        if domain:
-            cfg.discord.to_ja_domain = domain
-            cfg.translation.domain = domain
-        # Имена — только в перевод (обе стороны), НЕ в initial_prompt whisper: подсказку whisper
-        # вставлял в текст вместо неразборчивого звука, 09.10 так пролезли 24 реплики
-        names_raw = self.v_names.get().strip()
-        if names_raw:
-            cfg.translation.terms = names_raw
-        game = self.v_game.get().strip()
-        cfg.translation.game = "" if game in ("", NO_GAME) else game
         cfg.output.console = False
         cfg.output.rich_console = False
+        model = cfg.discord.to_ja_model
+        if model != preset:
+            self._post("status", f"Модель перевода из окна: {model} (в пресете {preset})")
+        if model in SLOW_MODELS:
+            self._post("status", f"ВНИМАНИЕ: {model} {SLOW_MODELS[model]}. Быстрее — "
+                                 f"{preset if preset != model else LLM_MODELS[0]} (поле «перевод»)")
         return cfg
 
     def _on_start(self) -> None:
         if self.running or self.starting:
             return
+        s = self._settings_dict()
         self._save_settings()
         self.starting = True
         self.btn_start.configure(state="disabled")
@@ -333,9 +408,9 @@ class DiscordApp:
         def run():
             try:
                 from .discord_bot import VoiceTranslator, run_local
-                cfg = self._build_config()
+                cfg = self._build_config(s)
                 overlay = None
-                if self.v_overlay.get():
+                if s.get("overlay"):
                     from .overlay import SubtitleOverlay
                     ov = cfg.overlay
                     overlay = SubtitleOverlay(
@@ -346,7 +421,7 @@ class DiscordApp:
                     )
                     overlay.start()
                 self._overlay = overlay
-                debug = bool(self.v_debug.get())
+                debug = bool(s.get("debug"))
                 vt = VoiceTranslator(
                     cfg,
                     on_status=lambda m: self._post("status", m),

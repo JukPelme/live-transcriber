@@ -13,8 +13,8 @@ if not defined PY (
     exit /b 1
 )
 rem Self-test without partners: real models, recorded voices. Nothing goes to Discord or the mic.
-rem Personal settings: config-my-discord.yaml on top of the repo preset, same as DiscordLocal.bat
-set "CFG=config-discord.yaml"
-if exist "config-my-discord.yaml" set "CFG=config-my-discord.yaml"
-"%PY%" selftest_discord.py -c "%CFG%"
+rem Config and settings as in the Discord window (DiscordApp.bat): the config chosen there,
+rem otherwise config-my-discord.yaml on top of the repo preset; window settings (model, voice,
+rem streaming, voice separation) on top. Only the config: add --no-window-settings
+"%PY%" selftest_discord.py %*
 pause

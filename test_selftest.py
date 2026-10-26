@@ -200,7 +200,7 @@ def check_dry_run() -> int:
     with tempfile.TemporaryDirectory() as d:
         os.chdir(d)
         argv = sys.argv
-        sys.argv = ["selftest_discord.py", "-c", str(ROOT / "config-discord.yaml")]
+        sys.argv = ["selftest_discord.py", "-c", str(ROOT / "config-discord.yaml"), "--no-window-settings"]
         buf = io.StringIO()
         t0 = time.time()
         try:

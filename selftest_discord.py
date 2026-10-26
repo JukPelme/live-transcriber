@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 import re
 import sys
 import time
@@ -199,24 +200,53 @@ def wait_quiet(vt, player, quiet_s: float = 4.0, limit_s: float = 90.0) -> None:
         time.sleep(0.2)
 
 
+def load_window_settings(root: Path) -> dict:
+    """Настройки окна Discord (discord_app_settings.json рядом с конфигами); {} — окна не было."""
+    from live_transcriber.app_discord import SETTINGS_FILE
+    p = root / SETTINGS_FILE
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def pick_config(root: Path, explicit: str, win: dict) -> Path:
+    """Какой конфиг проверять: явный -c; иначе выбранный в окне Discord; иначе личный; иначе пресет."""
+    if explicit:
+        return Path(explicit)
+    for name in (win.get("config"), "config-my-discord.yaml"):
+        if name and (root / name).exists():
+            return root / name
+    return root / "config-discord.yaml"
+
+
 # ---------------------------------------------------------------- запуск
 def main() -> int:
+    from live_transcriber.app_discord import apply_window_settings
     from live_transcriber.config import load_config
 
     ap = argparse.ArgumentParser(description="Самопроверка Discord-переводчика без собеседников")
-    ap.add_argument("-c", "--config", default="", help="конфиг (по умолчанию config-my-discord.yaml, иначе пресет)")
+    ap.add_argument("-c", "--config", default="",
+                    help="конфиг (по умолчанию выбранный в окне Discord, иначе config-my-discord.yaml, иначе пресет)")
+    ap.add_argument("--no-window-settings", action="store_true",
+                    help="без настроек окна Discord (discord_app_settings.json) — только конфиг")
     ap.add_argument("--no-mine", action="store_true", help="без своей речи (только собеседники)")
     ap.add_argument("--no-peer", action="store_true", help="без собеседников (только своя речь)")
     a = ap.parse_args()
 
-    cfg_path = Path(a.config) if a.config else (ROOT / "config-my-discord.yaml")
-    if not cfg_path.exists():
-        cfg_path = ROOT / "config-discord.yaml"
+    # Настройки окна — поверх конфига, как при Старте в окне: проверяется то, что там включено.
+    # Раньше бралась только YAML, а окно перекрывало модель, голос и паузу своими
+    win = {} if a.no_window_settings else load_window_settings(ROOT)
+    cfg_path = pick_config(ROOT, a.config, win)
     cfg = load_config(cfg_path)
+    notes = apply_window_settings(cfg, win) if win else []
     cfg.discord.mode = "local"
     cfg.discord.speak = True
     cfg.overlay.enabled = False
-    print(f"Самопроверка: конфиг {cfg_path.name}. Ничего не уходит ни в Discord, ни в микрофон.\n", flush=True)
+    head = f"Самопроверка: конфиг {cfg_path.name}"
+    if win:
+        head += " + настройки окна Discord (" + (", ".join(notes) if notes else "как в конфиге") + ")"
+    print(head + ". Ничего не уходит ни в Discord, ни в микрофон.\n", flush=True)
 
     from live_transcriber.discord_bot import LOCAL_ME_ID, LOCAL_PEER_ID, VoiceTranslator
 
