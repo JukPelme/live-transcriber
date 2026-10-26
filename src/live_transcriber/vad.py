@@ -8,6 +8,8 @@ from typing import Optional
 import numpy as np
 import torch
 
+CHUNK = 512    # Silero VAD при 16 кГц берёт ровно 512 сэмплов (32 мс)
+
 
 @dataclass
 class SpeechSegment:
@@ -71,6 +73,8 @@ class SileroVAD:
         self._model.eval()
 
         # Состояние
+        # Хвост кадра короче CHUNK: ждёт следующий кадр (раньше дополнялся нулями — см. process_frame)
+        self._carry = np.zeros(0, dtype=np.float32)
         self._speech_buffer: list[np.ndarray] = []
         self._speech_start: Optional[float] = None
         self._silence_samples: int = 0
@@ -104,113 +108,130 @@ class SileroVAD:
         self._turn_asked = False
         self._draft_state = 0
         self._interim_at = 0.0
+        self._carry = np.zeros(0, dtype=np.float32)
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
         """Обрабатывает один фрейм аудио.
 
+        Silero принимает ровно CHUNK (512) сэмплов, а кадры приходят по 480 (30 мс — и стрим, и
+        Discord). Раньше кадр дополнялся нулями до 512, и кусок С НУЛЯМИ уходил в буфер речи:
+        whisper слышал 2 мс тишины каждые 30 мс. Замер 25.10 (whisper small): диалог самопроверки —
+        совпадение с эталоном 73.0% → 67.6%; кусок стрима — отсев по низкой уверенности 62 → 121
+        символ. Теперь остаток кадра ждёт следующего: в модель и в речь идёт только настоящий звук.
+
         Args:
-            frame: float32 массив (block_size,)
+            frame: float32 массив любой длины
 
         Returns:
-            SpeechSegment если сегмент завершён, иначе None.
+            SpeechSegment если сегмент завершён, иначе None. Если фраза закрылась посреди кадра,
+            неразобранный хвост остаётся до следующего вызова, а не теряется.
         """
-        current_time = self._total_samples / self.sample_rate
+        frame = np.asarray(frame, dtype=np.float32)
+        buf = np.concatenate([self._carry, frame]) if self._carry.size else frame
+        # Время первого сэмпла buf: всё полученное минус то, что ещё не разобрано
+        start = self._total_samples - self._carry.size
         self._total_samples += len(frame)
+        full = len(buf) // CHUNK * CHUNK
+        self._carry = buf[full:].copy()
+        for i in range(0, full, CHUNK):
+            segment = self._step(buf[i:i + CHUNK].copy(), (start + i) / self.sample_rate)
+            if segment is not None:
+                self._carry = buf[i + CHUNK:].copy()
+                return segment
+        return None
 
-        # Silero VAD принимает фреймы 512 или 256 сэмплов при 16kHz
-        segments = self._split_for_vad(frame)
+    def _step(self, chunk: np.ndarray, current_time: float) -> Optional[SpeechSegment]:
+        """Один кусок CHUNK сэмплов: решение модели и состояние фразы. Сегмент — если фраза закрылась."""
+        tensor = torch.from_numpy(chunk).float()
+        prob = self._model(tensor, self.sample_rate).item()
 
-        for chunk in segments:
-            tensor = torch.from_numpy(chunk).float()
-            prob = self._model(tensor, self.sample_rate).item()
+        if prob >= self.threshold:
+            # Речь
+            if self._speech_start is None:
+                self._speech_start = current_time
+            self._speech_buffer.append(chunk)
+            self._silence_samples = 0
+            # Речь продолжилась — на следующей паузе детектор спросим заново
+            self._turn_asked = False
+            # ...а отданный черновик устарел: итоговый сегмент будет длиннее
+            if self._draft_state == 2 and self.on_tentative is not None:
+                self.on_tentative(None)
+            self._draft_state = 0
 
-            if prob >= self.threshold:
-                # Речь
-                if self._speech_start is None:
-                    self._speech_start = current_time
-                self._speech_buffer.append(chunk)
-                self._silence_samples = 0
-                # Речь продолжилась — на следующей паузе детектор спросим заново
-                self._turn_asked = False
-                # ...а отданный черновик устарел: итоговый сегмент будет длиннее
-                if self._draft_state == 2 and self.on_tentative is not None:
-                    self.on_tentative(None)
-                self._draft_state = 0
-
-                # Мягкая разрезка: prob выше threshold, но ниже soft_cut_prob
-                if prob < self.soft_cut_prob:
-                    self._low_prob_samples += len(chunk)
-                else:
-                    self._low_prob_samples = 0
-
-                speech_duration = sum(len(b) for b in self._speech_buffer) / self.sample_rate
-
-                # Мягкая разрезка: сегмент длинный + микропауза (150мс+ пониженной prob)
-                if (self.soft_cut_s > 0
-                        and speech_duration >= self.soft_cut_s
-                        and self._low_prob_samples / self.sample_rate >= 0.15):
-                    segment = self._finalize_segment()
-                    if segment is not None:
-                        return segment
-
-                # Жёсткий fallback
-                if self.max_speech_s > 0 and speech_duration >= self.max_speech_s:
-                    segment = self._finalize_segment()
-                    if segment is not None:
-                        return segment
-
-                # Промежуточный кусок длинной фразы: всё сказанное с начала, фраза идёт дальше
-                if (self.on_interim is not None and self.interim_every_s > 0
-                        and speech_duration - self._interim_at >= self.interim_every_s):
-                    # По сетке 2.5 / 5.0 / 7.5 с: от точного момента отсчёт уползал бы на кадр с каждым куском
-                    self._interim_at = (speech_duration // self.interim_every_s) * self.interim_every_s
-                    part = self._peek_segment()
-                    if part is not None:
-                        self.on_interim(part)
+            # Мягкая разрезка: prob выше threshold, но ниже soft_cut_prob
+            if prob < self.soft_cut_prob:
+                self._low_prob_samples += len(chunk)
             else:
-                # Тишина
                 self._low_prob_samples = 0
-                if self._speech_start is not None:
-                    self._speech_buffer.append(chunk)
-                    self._silence_samples += len(chunk)
-                    silence_now = self._silence_samples / self.sample_rate
 
-                    # Семантический срез: фраза уже звучит законченной — не ждём остаток паузы.
-                    # Спрашиваем один раз на паузу и только если речи набралось на реплику
-                    if (self.turn_detector is not None and not self._turn_asked
-                            and self.turn_check_silence_s <= silence_now < self.silence_s):
-                        self._turn_asked = True
-                        speech_s = (sum(len(b) for b in self._speech_buffer)
-                                    - self._silence_samples) / self.sample_rate
-                        if speech_s >= self.min_speech_s:
-                            if self.turn_detector.is_complete(np.concatenate(self._speech_buffer)):
-                                self.turn_cuts += 1
-                                segment = self._finalize_segment()
-                                if segment is not None:
-                                    return segment
+            speech_duration = sum(len(b) for b in self._speech_buffer) / self.sample_rate
 
-                    # Черновик: фраза не закрыта (детектор сказал «не закончено» или его нет),
-                    # остаток паузы всё равно ждать — пусть распознавание начнётся уже сейчас
-                    if (self.on_tentative is not None and self._draft_state == 0
-                            and 0 < self.speculate_silence_s <= silence_now < self.silence_s):
-                        draft = self._peek_segment()
-                        self._draft_state = 2 if draft is not None else 1
-                        if draft is not None:
-                            self.on_tentative(draft)
+            # Мягкая разрезка: сегмент длинный + микропауза (150мс+ пониженной prob)
+            if (self.soft_cut_s > 0
+                    and speech_duration >= self.soft_cut_s
+                    and self._low_prob_samples / self.sample_rate >= 0.15):
+                segment = self._finalize_segment()
+                if segment is not None:
+                    return segment
 
-                    if silence_now >= self.silence_s:
-                        # Пауза достаточно длинная — сегмент готов
-                        segment = self._finalize_segment()
-                        if segment is not None:
-                            return segment
+            # Жёсткий fallback
+            if self.max_speech_s > 0 and speech_duration >= self.max_speech_s:
+                segment = self._finalize_segment()
+                if segment is not None:
+                    return segment
 
-            current_time += len(chunk) / self.sample_rate
+            # Промежуточный кусок длинной фразы: всё сказанное с начала, фраза идёт дальше
+            if (self.on_interim is not None and self.interim_every_s > 0
+                    and speech_duration - self._interim_at >= self.interim_every_s):
+                # По сетке 2.5 / 5.0 / 7.5 с: от точного момента отсчёт уползал бы на кадр с каждым куском
+                self._interim_at = (speech_duration // self.interim_every_s) * self.interim_every_s
+                part = self._peek_segment()
+                if part is not None:
+                    self.on_interim(part)
+        else:
+            # Тишина
+            self._low_prob_samples = 0
+            if self._speech_start is not None:
+                self._speech_buffer.append(chunk)
+                self._silence_samples += len(chunk)
+                silence_now = self._silence_samples / self.sample_rate
+
+                # Семантический срез: фраза уже звучит законченной — не ждём остаток паузы.
+                # Спрашиваем один раз на паузу и только если речи набралось на реплику
+                if (self.turn_detector is not None and not self._turn_asked
+                        and self.turn_check_silence_s <= silence_now < self.silence_s):
+                    self._turn_asked = True
+                    speech_s = (sum(len(b) for b in self._speech_buffer)
+                                - self._silence_samples) / self.sample_rate
+                    if speech_s >= self.min_speech_s:
+                        if self.turn_detector.is_complete(np.concatenate(self._speech_buffer)):
+                            self.turn_cuts += 1
+                            segment = self._finalize_segment()
+                            if segment is not None:
+                                return segment
+
+                # Черновик: фраза не закрыта (детектор сказал «не закончено» или его нет),
+                # остаток паузы всё равно ждать — пусть распознавание начнётся уже сейчас
+                if (self.on_tentative is not None and self._draft_state == 0
+                        and 0 < self.speculate_silence_s <= silence_now < self.silence_s):
+                    draft = self._peek_segment()
+                    self._draft_state = 2 if draft is not None else 1
+                    if draft is not None:
+                        self.on_tentative(draft)
+
+                if silence_now >= self.silence_s:
+                    # Пауза достаточно длинная — сегмент готов
+                    segment = self._finalize_segment()
+                    if segment is not None:
+                        return segment
 
         return None
 
     def flush(self) -> Optional[SpeechSegment]:
-        """Завершает текущий сегмент принудительно (конец сессии)."""
+        """Завершает текущий сегмент принудительно (конец сессии). Неразобранный хвост кадра
+        (меньше 32 мс) выбрасывается — так же, как свой недобранный кадр выбрасывает вызывающий."""
+        self._carry = np.zeros(0, dtype=np.float32)
         if self._speech_buffer and self._speech_start is not None:
             return self._finalize_segment()
         return None
@@ -264,18 +285,3 @@ class SileroVAD:
         self._interim_at = 0.0
         self._model.reset_states()
         return segment
-
-    def _split_for_vad(self, frame: np.ndarray) -> list[np.ndarray]:
-        """Разбивает фрейм на чанки по 512 сэмплов для Silero."""
-        chunk_size = 512
-        chunks = []
-        for i in range(0, len(frame), chunk_size):
-            chunk = frame[i:i + chunk_size]
-            if len(chunk) == chunk_size:
-                chunks.append(chunk)
-            else:
-                # Паддинг последнего чанка
-                padded = np.zeros(chunk_size, dtype=np.float32)
-                padded[:len(chunk)] = chunk
-                chunks.append(padded)
-        return chunks

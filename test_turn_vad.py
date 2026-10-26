@@ -156,6 +156,7 @@ def main() -> int:
 
     bad += check_drafts()
     bad += check_interim()
+    bad += check_frames_480()
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
@@ -278,6 +279,50 @@ def check_interim() -> int:
     got = [vad.process_frame(tone) for _ in range(int(6.0 * SR / CHUNK))]
     ok = not any(got)
     print(f"{'OK  ' if ok else 'FAIL'} без on_interim всё как раньше")
+    return bad + (not ok)
+
+
+def check_frames_480() -> int:
+    """Кадры по 480 сэмплов — так их отдают и стрим, и Discord. Silero берёт ровно 512, и раньше кадр
+    дополнялся нулями, а кусок С НУЛЯМИ уходил в речь: whisper слышал 2 мс тишины каждые 30 мс
+    (25.10: совпадение с эталоном 73.0% → 67.6%). Теперь хвост кадра ждёт следующего."""
+    bad = 0
+    rng = np.random.default_rng(7)
+    audio = (rng.standard_normal(SR * 4) * 0.1).astype(np.float32)
+    audio[audio == 0] = 1e-4                         # ни одного нуля в исходном звуке
+    k1, k2 = 20, 60                                  # речь — куски 512 с 20-го по 59-й
+    n_chunks = len(audio) // CHUNK
+    FAKE["m"] = FakeSilero([0.9 if k1 <= j < k2 else 0.0 for j in range(n_chunks)])
+    vad = VAD.SileroVAD(threshold=0.2, min_speech_s=0.3, silence_s=0.5, soft_cut_s=0.0, soft_cut_prob=0.7,
+                        max_speech_s=0.0, sample_rate=SR)
+    segs = [s for i in range(0, len(audio), 480) if (s := vad.process_frame(audio[i:i + 480])) is not None]
+    a = k1 * CHUNK
+    seg = segs[0] if segs else None
+    ok = (len(segs) == 1 and len(seg.audio) == (k2 - k1) * CHUNK
+          and np.array_equal(seg.audio, audio[a:a + len(seg.audio)]))
+    print(f"{'OK  ' if ok else 'FAIL'} кадры по 480: в сегменте ровно исходный звук, нулей не вставлено "
+          f"({len(seg.audio) if seg else 0} сэмплов, ждём {(k2 - k1) * CHUNK})")
+    bad += not ok
+    ok = (seg is not None and seg.start_time == a / SR and seg.end_time == k2 * CHUNK / SR
+          and abs(seg.tail_s - 16 * CHUNK / SR) < 1e-9)
+    print(f"{'OK  ' if ok else 'FAIL'} время фразы настоящее: {seg.start_time if seg else None}–"
+          f"{seg.end_time if seg else None} с (ждём {a / SR}–{k2 * CHUNK / SR}), пауза {seg.tail_s if seg else None}")
+    bad += not ok
+    ok = FAKE["m"].i == n_chunks and vad._carry.size == len(audio) - n_chunks * CHUNK
+    print(f"{'OK  ' if ok else 'FAIL'} модель видела каждый кусок один раз: {FAKE['m'].i} (ждём {n_chunks})")
+    bad += not ok
+
+    # Большой кадр: фраза закрылась посередине — неразобранный хвост ждёт следующего вызова
+    b1, b2 = 80, 100                                 # пауза между фразами 0.64 с > silence_s
+    FAKE["m"] = FakeSilero([0.9 if (k1 <= j < k2 or b1 <= j < b2) else 0.0 for j in range(n_chunks)])
+    vad = VAD.SileroVAD(threshold=0.2, min_speech_s=0.3, silence_s=0.5, soft_cut_s=0.0, soft_cut_prob=0.7,
+                        max_speech_s=0.0, sample_rate=SR)
+    first = vad.process_frame(audio)
+    second = vad.process_frame(np.zeros(0, dtype=np.float32))
+    ok = (first is not None and second is not None and second.start_time == b1 * CHUNK / SR
+          and np.array_equal(second.audio, audio[b1 * CHUNK:b2 * CHUNK]))
+    print(f"{'OK  ' if ok else 'FAIL'} весь звук одним кадром: вторая фраза не потеряна "
+          f"({second.start_time if second else None} с, ждём {b1 * CHUNK / SR})")
     return bad + (not ok)
 
 
