@@ -307,27 +307,30 @@ class DiscordApp:
         self.status = ttk.Label(self.root, text="готов", foreground=DIM)
         self.status.pack(fill="x", padx=12, pady=(6, 2))
 
-        self.log = tk.Text(self.root, bg="#141414", fg=FG, insertbackground=FG, relief="flat",
+        # Лог идёт за новыми строками, только пока стоит в конце: прокрутил вверх — вид на месте (log_view)
+        from .log_view import FollowLog
+        logf = ttk.Frame(self.root)
+        logf.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        self.log = tk.Text(logf, bg="#141414", fg=FG, insertbackground=FG, relief="flat",
                            font=("Consolas", 11), wrap="word", height=18)
-        self.log.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        sb = ttk.Scrollbar(logf, command=self.log.yview)
+        self.log.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
         self.log.tag_configure("status", foreground=DIM)
         self.log.tag_configure("warn", foreground=RED)
         self.log.tag_configure("peer", foreground=JA)
         self.log.tag_configure("peer_src", foreground=DIM, font=("Consolas", 9))
         self.log.tag_configure("me", foreground=ME)
         self.log.configure(state="disabled")
+        self.logv = FollowLog(self.log, sb, tk.Button(logf, text="↓ К последним строкам", bg=ACCENT, fg="#111",
+                                                      relief="flat", font=("Segoe UI", 10), padx=10, pady=2))
 
     # ----------------------------------------------------------------- лог
     def _append(self, text: str, tag: str = "status") -> None:
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n", tag)
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        self.logv.write([(text + "\n", tag)])
 
     def _clear_log(self) -> None:
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
+        self.logv.clear()
 
     def _drain(self) -> None:
         """Сообщения из рабочих потоков рисуем здесь: tkinter не терпит обращений из чужих потоков."""
