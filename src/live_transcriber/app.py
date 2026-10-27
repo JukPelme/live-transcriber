@@ -235,9 +235,20 @@ class App:
         self.btn_ovl_home.pack(side="left", padx=6)
         ttk.Button(ctl, text="Папка сессий", command=self._open_sessions).pack(side="right")
 
+        # --- вкладки. Шапка выше (Старт/Стоп, Пауза, Маркер, Оверлей) видна на обеих. Раньше настройки
+        # с подсказкой стояли над логом и на 150% сжимали его до двух строк
+        st.configure("TNotebook", background=BG, borderwidth=0)
+        st.configure("TNotebook.Tab", background=BG2, foreground=DIM, padding=(16, 5))
+        st.map("TNotebook.Tab", background=[("selected", "#3a3a3a")], foreground=[("selected", FG)])
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.pack(fill="both", expand=True, **pad)
+        tab_set, self.tab_log = ttk.Frame(self.tabs, padding=6), ttk.Frame(self.tabs, padding=6)
+        self.tabs.add(tab_set, text="Настройки")
+        self.tabs.add(self.tab_log, text="Перевод")
+
         # --- настройки
-        box = ttk.LabelFrame(self.root, text=" Настройки (применяются при старте) ")
-        box.pack(fill="x", **pad)
+        box = ttk.LabelFrame(tab_set, text=" Применяются при Старте ")
+        box.pack(fill="x", pady=(6, 0))
         box.columnconfigure(1, weight=1)
         self.v_config = tk.StringVar(); self.v_device = tk.StringVar()
         self.v_model = tk.StringVar(); self.v_lang = tk.StringVar()
@@ -319,29 +330,42 @@ class App:
         ttk.Spinbox(tw, from_=0.0, to=15.0, increment=0.5, textvariable=self.v_tw_delay, width=5).pack(side="left", padx=(2, 8))
         ttk.Checkbutton(tw, text="показывать чат", variable=self.v_tw_show).pack(side="left")
         row(13, "Twitch", tw)
-        # Текст подсказки собирает _refresh_help: в нём модель из выбранного пресета
+        # Текст подсказки собирает _refresh_help: в нём модель из выбранного пресета. Перенос по ширине вкладки:
+        # колонкой в 520 px на 150% подсказка занимала 20 строк
         self.lbl_help = ttk.Label(box, text="", style="Dim.TLabel", justify="left", wraplength=520)
         self.lbl_help.grid(row=14, column=0, columnspan=2, sticky="w", padx=8, pady=(2, 6))
+        # Ответы на кнопки этой вкладки (OpenRouter, «Записать голос»): лог на другой вкладке их не покажет
+        self.lbl_note = ttk.Label(tab_set, text="", style="Dim.TLabel", justify="left", wraplength=520)
+        self.lbl_note.pack(fill="x", padx=8, pady=(4, 0))
+
+        def fit(e) -> None:
+            for lbl in (self.lbl_help, self.lbl_note):
+                lbl.configure(wraplength=max(300, e.width - 24))
+        box.bind("<Configure>", fit)
         st.configure("TRadiobutton", background=BG, foreground=FG)
         st.map("TRadiobutton", background=[("active", BG)])
         st.configure("TEntry", fieldbackground=BG2, foreground=FG, insertcolor=FG)
         self._setup_clipboard()
 
-        # --- лог
-        logf = ttk.Frame(self.root); logf.pack(fill="both", expand=True, **pad)
+        # --- лог. Идёт за новыми строками, только пока стоит в конце: прокрутил вверх — вид на месте
+        from .log_view import FollowLog
+        bottom = ttk.Frame(self.tab_log); bottom.pack(side="bottom", fill="x", pady=(4, 0))
+        ttk.Button(bottom, text="Очистить лог", command=self._clear_log).pack(side="right")
+        logf = ttk.Frame(self.tab_log); logf.pack(fill="both", expand=True, pady=(6, 0))
         self.log = tk.Text(logf, bg="#141414", fg=FG, insertbackground=FG, wrap="word",
                            font=("Segoe UI", 11), relief="flat", padx=8, pady=6, state="disabled")
         sb = ttk.Scrollbar(logf, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
         self.log.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
         self.log.tag_configure("tr", foreground="#ffffff", font=("Segoe UI", 12, "bold"))
         self.log.tag_configure("orig", foreground=DIM, font=("Segoe UI", 10))
         self.log.tag_configure("ts", foreground=ACCENT, font=("Consolas", 10))
         self.log.tag_configure("status", foreground=DIM, font=("Segoe UI", 10, "italic"))
         self.log.tag_configure("err", foreground=RED)
-
-        bottom = ttk.Frame(self.root); bottom.pack(fill="x", **pad)
-        ttk.Button(bottom, text="Очистить лог", command=self._clear_log).pack(side="right")
+        st.configure("Jump.TButton", background=ACCENT, foreground="#111", padding=(10, 3))
+        st.map("Jump.TButton", background=[("active", "#d9ff7a")])
+        # Держим лог в рамках (2000 строк), иначе за часовой стрим разрастётся
+        self.logv = FollowLog(self.log, sb, ttk.Button(logf, text="↓ К последним строкам", style="Jump.TButton"),
+                              max_lines=2000)
 
     def _setup_clipboard(self) -> None:
         """Ctrl+C/V/X/A по коду клавиши: tkinter на Windows с русской раскладкой их иначе не видит.
@@ -380,16 +404,12 @@ class App:
 
     # ------------------------------------------------------------- helpers
     def _append(self, text: str, tag: str = "status") -> None:
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n", tag)
-        # Держим лог в рамках, иначе за часовой стрим разрастётся
-        if int(self.log.index("end-1c").split(".")[0]) > 2000:
-            self.log.delete("1.0", "200.0")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        self.logv.write([(text + "\n", tag)])
+        if self.tabs.select() != str(self.tab_log):
+            self.lbl_note.configure(text=text, foreground=RED if tag == "err" else DIM)
 
     def _clear_log(self) -> None:
-        self.log.configure(state="normal"); self.log.delete("1.0", "end"); self.log.configure(state="disabled")
+        self.logv.clear()
 
     def _set_status(self, text: str, color: str = FG) -> None:
         self.lbl_status.configure(text=text, foreground=color)
@@ -527,6 +547,7 @@ class App:
     def _on_start(self) -> None:
         if self.running or self.starting:
             return
+        self.tabs.select(self.tab_log)      # загрузка, ошибки и субтитры — в логе
         self._save_settings()
         try:
             cfg = self._build_config()
@@ -703,16 +724,12 @@ class App:
         if kind == "segment":
             seg = payload
             m, s = divmod(int(seg.start_time), 60)
-            ts = f"[{m:02d}:{s:02d}] "
-            self.log.configure(state="normal")
-            self.log.insert("end", ts, "ts")
+            parts = [(f"[{m:02d}:{s:02d}] ", "ts")]
             if seg.translation:
-                self.log.insert("end", seg.translation + "\n", "tr")
-                self.log.insert("end", "        " + seg.text + "\n", "orig")
+                parts += [(seg.translation + "\n", "tr"), ("        " + seg.text + "\n", "orig")]
             else:
-                self.log.insert("end", seg.text + "\n", "tr")
-            self.log.see("end")
-            self.log.configure(state="disabled")
+                parts.append((seg.text + "\n", "tr"))
+            self.logv.write(parts)
         elif kind == "status":
             if payload:
                 self._append(payload, "status")
