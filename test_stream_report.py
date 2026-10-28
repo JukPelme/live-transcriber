@@ -261,6 +261,12 @@ def check_report(cfg) -> int:
                   and p._transcriber.calls[-1] == (41.0, 43.0)
                   and p._overlay.pushed[-1][1] == ("stream", 40.0),
                   f"края обрезаны (2 с), whisper получил 41–43 с, ключ субтитра по началу 40.0")
+        # Окна похожести по 1.5 с с шагом 0.5 — края своей же фразы бывают «чужими» на полсекунды.
+        # Такую мелочь не режем: обрезка меньше 0.8 с съедала бы концы слов стримерши
+        p._profile = FakeProfile(lambda a: (a[SR // 4:], 0.25, 3.0, 0.6))
+        p._process_segment(seg(50.0, 3.0))
+        bad += ok(p._transcriber.calls[-1] == (50.0, 53.0) and p.stats.drops.get("чужой голос по краям") == (1, 2.0),
+                  f"«чужие» 0.25 с на краю не режутся: whisper получил {p._transcriber.calls[-1]}")
     finally:
         cfg.speaker.enabled = False
 

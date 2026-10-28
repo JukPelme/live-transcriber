@@ -108,6 +108,7 @@ def main() -> int:
     bad += check_speaker_without_discord(bot)
     bad += check_speculate_wiring(bot, cfg)
     bad += check_speculation(bot, cfg)
+    bad += check_silence_gate(bot, cfg)
     bad += check_session_report(bot, cfg)
 
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
@@ -389,7 +390,49 @@ def check_speculation(bot, cfg) -> int:
     vt._on_tentative(st, bot.SpeechSegment(audio=np.zeros(16000, dtype=np.float32), start_time=1.0, end_time=2.0))
     ok = vt._q.empty() and vt.spec_drafts == 0 and not vt._spec
     print(f"{'OK  ' if ok else 'FAIL'} тихий черновик не берём")
+    bad += not ok
+
+    # 6. Отмена черновика не дошла, а итог длиннее: звук другой — черновик не годится, озвучиваем итог.
+    # Иначе клон сказал бы только начало фразы («Иду.» вместо «Иду на точку.»)
+    asr, ja = FakeASRByLen({8000: "Иду.", 16000: "Иду на точку."}), FakeJa()
+    vt, _ = make_vt(asr, ja)
+    vt._on_tentative(st, seg(8000))
+    drain(vt)
+    vt._q.put(final_job(seg(16000)))
+    drain(vt)
+    said = spoken(vt)
+    ok = said == ["ja:Иду на точку."] and asr.calls == 2
+    print(f"{'OK  ' if ok else 'FAIL'} черновик по другому звуку не берём: озвучено {said}")
     return bad + (not ok)
+
+
+class FakeASRByLen(FakeASR):
+    """Текст по длине звука: черновик (начало фразы) и итог звучат по-разному."""
+
+    def __init__(self, texts):
+        super().__init__("")
+        self.texts = texts
+
+    def transcribe(self, audio, sample_rate, start_time, end_time):
+        self.text = self.texts[len(audio)]
+        return super().transcribe(audio, sample_rate, start_time, end_time)
+
+
+def check_silence_gate(bot, cfg) -> int:
+    """Почти тишину (щелчок, звук уведомления) в whisper не отдаём: он сочиняет на ней слова из подсказки."""
+    import queue
+
+    vt = bot.VoiceTranslator.__new__(bot.VoiceTranslator)
+    vt.cfg, vt.debug, vt._q = cfg, False, queue.Queue()
+    vt._on_status = vt._on_debug = lambda m: None
+    st = types.SimpleNamespace(user_id=bot.LOCAL_PEER_ID, name="собеседник", lang="ja")
+    tone = (np.sin(np.arange(16000) * 0.05) * 0.3).astype(np.float32)
+    vt._enqueue(st, bot.SpeechSegment(audio=tone * 0.002, start_time=1.0, end_time=2.0))     # около −67 дБ
+    quiet_left = vt._q.qsize()
+    vt._enqueue(st, bot.SpeechSegment(audio=tone, start_time=3.0, end_time=4.0))
+    ok = quiet_left == 0 and vt._q.qsize() == 1
+    print(f"{'OK  ' if ok else 'FAIL'} щелчок не идёт в whisper, речь идёт (в очереди {vt._q.qsize()} из 1)")
+    return 0 if ok else 1
 
 
 def check_session_report(bot, cfg) -> int:

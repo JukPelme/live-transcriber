@@ -196,6 +196,18 @@ def main() -> int:
     print(f"{'OK  ' if ok_nostream else 'FAIL'} рантайм без стриминга уходит на обычный синтез")
     bad += (not ok_off) + (not ok_nostream)
 
+    # --- 6. громкость поверх нормализации не уводит в хрип: у Димы вышло x60 при пике −30 дБ
+    player7 = make_player()
+    player7.volume = 3.0
+    loud = (np.sin(np.arange(48000) * 0.05) * 0.5 * 32767).astype(np.int16)
+    player7.play(np.repeat(loud, 2).tobytes())
+    out = np.frombuffer(b"".join(player7.written), dtype=np.int16).astype(np.int32)
+    rails = int((np.abs(out) >= 32700).sum())
+    ok_clip = rails == 0 and player7.clipped and np.abs(out).max() / 32768 <= 0.996
+    print(f"{'OK  ' if ok_clip else 'FAIL'} громкость x3 на громкой фразе: пик {np.abs(out).max() / 32768:.3f}, "
+          f"сэмплов в потолке {rails}, подрезка отмечена {player7.clipped}")
+    bad += not ok_clip
+
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 
