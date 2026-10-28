@@ -73,6 +73,8 @@ GAME_LINE = """Названия из игры (герои, объекты кар
 """
 
 THINK_RE = re.compile(r"<think>.*?</think>\s*", re.S)
+# Ошибка 400 — про наши поля «не думай» (Gemini: «Reasoning is mandatory», сервер не знает поле)
+REASONING_400_RE = re.compile(r"reason|think|chat_template_kwargs", re.I)
 # Модель повторила блок контекста в ответе — в субтитр и тем более в озвучку он попасть не должен
 CONTEXT_RE = re.compile(r"<context>.*?</context>\s*|</?context>", re.S)
 # Метка озвученного чата живёт только в ответе. В контекст следующих запросов её не пишем:
@@ -391,12 +393,16 @@ class LLMTranslator:
                 self._provider_off = True
                 self.last_error = f"провайдер «{self.provider}» не принят ({detail[:80]}), перевожу без него"
                 return self._request_openai(messages, max_tokens)
-            if e.code == 400 and not self._no_reasoning_fields:
+            # Режим меняем, только если 400 про рассуждения (или текста ошибки нет). Раньше так понимался
+            # любой 400: один посторонний («Provider returned error») — и до перезапуска модель, которая
+            # умеет не думать (qwen3.5-9b), думала перед каждым ответом
+            about_reasoning = not detail or bool(REASONING_400_RE.search(detail))
+            if e.code == 400 and not self._no_reasoning_fields and about_reasoning:
                 # Модель не принимает поля reasoning — повторяем без них и запоминаем
                 self._no_reasoning_fields = True
                 self._reasoning_minimal = True
                 return self._request_openai(messages, max_tokens)
-            if e.code == 400 and self._reasoning_minimal:
+            if e.code == 400 and self._reasoning_minimal and about_reasoning:
                 self._reasoning_minimal = False
                 return self._request_openai(messages, max_tokens)
             self.last_error = f"HTTP {e.code}: {detail}"
