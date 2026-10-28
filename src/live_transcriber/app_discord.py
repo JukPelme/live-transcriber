@@ -357,6 +357,8 @@ class DiscordApp:
                         self._append(head + (entry.translation or entry.text), "peer")
                         if entry.translation:
                             self._append(f"    {entry.text}", "peer_src")
+                elif kind == "running":
+                    self.btn_stop.configure(state="normal")
                 elif kind == "stopped":
                     self._set_stopped()
         except queue.Empty:
@@ -409,6 +411,7 @@ class DiscordApp:
         self._append("Запуск…", "status")
 
         def run():
+            vt = None
             try:
                 from .discord_bot import VoiceTranslator, run_local
                 cfg = self._build_config(s)
@@ -437,13 +440,20 @@ class DiscordApp:
                 self._vt = vt
                 vt.start()
                 self.running, self.starting = True, False
-                self.root.after(0, lambda: self.btn_stop.configure(state="normal"))
+                self._post("running", None)         # кнопки — в потоке окна, а не отсюда
                 run_local(cfg, vt, stop=self._stop_evt)
             except Exception as e:  # noqa: BLE001
                 self._post("status", f"ОШИБКА: {e}")
                 print(traceback.format_exc(), flush=True)
             finally:
-                self._post("stopped", None)
+                # Запущенный переводчик останавливаем при любом исходе. Раньше, если не открылось
+                # устройство, он оставался жить: модели в видеопамяти, потоки, незакрытый файл сессии,
+                # а следующий Старт грузил второй комплект рядом с игрой
+                try:
+                    if vt is not None:
+                        vt.stop()
+                finally:
+                    self._post("stopped", None)
 
         threading.Thread(target=run, daemon=True, name="discord-app").start()
 
@@ -451,10 +461,9 @@ class DiscordApp:
         if not self.running:
             return
         self._append("Остановка…", "status")
+        # Остановит поток переводчика: run_local закрывает входы, ждёт озвучку и только потом выход.
+        # Раньше vt.stop шёл отдельным потоком наперегонки с закрытием устройства, в которое пишет озвучка
         self._stop_evt.set()
-        vt = self._vt
-        if vt is not None:
-            threading.Thread(target=vt.stop, daemon=True).start()
 
     def _set_stopped(self) -> None:
         self.running = self.starting = False

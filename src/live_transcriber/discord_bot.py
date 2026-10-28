@@ -1283,38 +1283,43 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
     """Без бота: слушаем вывод Discord с виртуального кабеля и свой микрофон, озвучку играем в виртуальный микрофон.
 
     stop: событие для остановки снаружи. Из консоли не нужно (там Ctrl+C), а окну приложения
-    нужен способ попросить выйти, не убивая процесс."""
+    нужен способ попросить выйти, не убивая процесс.
+
+    На выходе — по Стопу или когда устройство не открылось — закрывает всё, что успело открыться, и
+    останавливает переводчик. Порядок важен: входы, потом переводчик (озвучка доигрывает фразу), и
+    только потом выход, в который она пишет. Раньше устройства открывались до try: не нашёлся
+    микрофон — выход и звук Discord оставались открытыми и кормили брошенный переводчик."""
     from .local_audio import InputCapture, OutputPlayer
 
     d = cfg.discord
-    player = None
-    if d.speak:
-        player = OutputPlayer(d.local_tts_out, volume=d.tts_volume, target_db=d.tts_target_db)
-        player.start()
-        vt.play_local = player.play
-        vt.player = player              # окну нужен доступ к громкости на лету
-        norm = f", уровень {d.tts_target_db:g} дБ" if d.tts_target_db is not None else ", без нормализации"
-        vol = (f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else "") + norm
-        vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
-    peer = InputCapture(d.local_discord_in, lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
-    peer.start()
-    vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
-    if "voicemeeter" not in peer.device_name.lower():
-        vt._on_status("ВНИМАНИЕ: звук Discord должен идти с устройства Voicemeeter (Out B2), а не с микрофона. "
-                      "Проверь discord.local_discord_in в config-discord.yaml")
-    mic = None
-    if d.speak:
-        # Тихий микрофон (запись клиента была −46 дБ) → VAD не срабатывает. АРУ подтягивает до рабочего уровня
-        mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang),
-                           gain=d.local_mic_gain, auto_gain=d.local_mic_gain <= 0)
-        mic.start()
-        vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang}), "
-                      + ("автоусиление" if mic.auto_gain else f"усиление x{mic.gain:g}"))
-        if mic.device_name == peer.device_name:
-            vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
-        vt.say("翻訳、接続しました。テスト、テスト。")
-    vt._on_status("Локальный режим работает.")
+    player = peer = mic = None
     try:
+        if d.speak:
+            player = OutputPlayer(d.local_tts_out, volume=d.tts_volume, target_db=d.tts_target_db)
+            player.start()
+            vt.play_local = player.play
+            vt.player = player              # окну нужен доступ к громкости на лету
+            norm = f", уровень {d.tts_target_db:g} дБ" if d.tts_target_db is not None else ", без нормализации"
+            vol = (f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else "") + norm
+            vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
+        peer = InputCapture(d.local_discord_in,
+                            lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
+        peer.start()
+        vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
+        if "voicemeeter" not in peer.device_name.lower():
+            vt._on_status("ВНИМАНИЕ: звук Discord должен идти с устройства Voicemeeter (Out B2), а не с микрофона. "
+                          "Проверь discord.local_discord_in в config-discord.yaml")
+        if d.speak:
+            # Тихий микрофон (запись клиента была −46 дБ) → VAD не срабатывает. АРУ подтягивает до рабочего уровня
+            mic = InputCapture(d.local_mic_in, lambda x: vt.feed(LOCAL_ME_ID, "я", b"", f32=x, lang=d.my_lang),
+                               gain=d.local_mic_gain, auto_gain=d.local_mic_gain <= 0)
+            mic.start()
+            vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang}), "
+                          + ("автоусиление" if mic.auto_gain else f"усиление x{mic.gain:g}"))
+            if mic.device_name == peer.device_name:
+                vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
+            vt.say("翻訳、接続しました。テスト、テスト。")
+        vt._on_status("Локальный режим работает.")
         tick = 0
         while not (stop is not None and stop.is_set()):
             time.sleep(0.5)
@@ -1330,10 +1335,11 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
     except KeyboardInterrupt:
         pass
     finally:
-        peer.stop()
-        if mic:
-            mic.stop()
-        if player:
+        for dev in (mic, peer):
+            if dev is not None:
+                dev.stop()
+        vt.stop()
+        if player is not None:
             player.stop()
 
 

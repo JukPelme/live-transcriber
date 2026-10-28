@@ -127,8 +127,143 @@ def check_waits_for_voice() -> int:
     return ok(done and played == [19200], f"Стоп дождался конца фразы (доиграно {len(played)} из 1)")
 
 
+class FakeVT:
+    """Переводчик для run_local: всё, что тот трогает, плюс отметка остановки."""
+
+    def __init__(self, events):
+        self.events, self.debug, self.stopped = events, False, 0
+        self.play_local = self.player = None
+
+    def _on_status(self, m): pass
+    def _on_debug(self, m): pass
+    def feed(self, *a, **k): pass
+    def say(self, text): pass
+
+    def stop(self):
+        self.stopped += 1
+        self.events.append("переводчик остановлен")
+
+
+def fake_devices(events):
+    """Устройства Voicemeeter: имя BROKEN не открывается, как микрофон с устаревшим именем."""
+    import live_transcriber.local_audio as la
+
+    class Cap:
+        def __init__(self, device, on_audio, gain=1.0, auto_gain=False, **kw):
+            self.device_name, self.gain, self.auto_gain, self.blocks = device, gain, auto_gain, 1
+
+        def start(self):
+            if self.device_name == "BROKEN":
+                raise RuntimeError("устройство записи «BROKEN» не найдено")
+            events.append(f"открыт {self.device_name}")
+
+        def stop(self):
+            events.append(f"закрыт {self.device_name}")
+
+        def take_peak(self):
+            return -30.0
+
+    class Player:
+        def __init__(self, device, volume=1.0, target_db=-3.0):
+            self.device_name = device
+
+        def start(self):
+            events.append("открыт выход")
+
+        def stop(self):
+            events.append("закрыт выход")
+
+        def play(self, pcm):
+            pass
+
+    la.InputCapture, la.OutputPlayer = Cap, Player
+
+
+def local_cfg(mic: str):
+    cfg = load_config(str(ROOT / "config-discord.yaml"))
+    d = cfg.discord
+    d.speak, d.local_discord_in, d.local_mic_in, d.local_tts_out = True, "Voicemeeter Out B2", mic, "Voicemeeter In 1"
+    return cfg
+
+
+def check_run_local_broken_mic() -> int:
+    """Микрофон не открылся: уже открытые выход и звук Discord закрыты, переводчик остановлен."""
+    events = []
+    fake_devices(events)
+    vt = FakeVT(events)
+    try:
+        bot.run_local(local_cfg("BROKEN"), vt, stop=threading.Event())
+        raised = False
+    except RuntimeError:
+        raised = True
+    closed = {"закрыт выход", "закрыт Voicemeeter Out B2"} <= set(events)
+    return ok(raised and closed and vt.stopped == 1,
+              f"микрофон не открылся: ошибка наверх, открытое закрыто, переводчик остановлен ({events})")
+
+
+def check_run_local_order() -> int:
+    """Обычный Стоп: сначала входы, потом переводчик (доиграть фразу), и только потом выход."""
+    events = []
+    fake_devices(events)
+    vt = FakeVT(events)
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    bot.run_local(local_cfg("Voicemeeter Out B1"), vt, stop=stop)
+    tail = events[-4:]
+    want = ["закрыт Voicemeeter Out B1", "закрыт Voicemeeter Out B2", "переводчик остановлен", "закрыт выход"]
+    return ok(tail == want, f"порядок на Стопе: {tail}")
+
+
+def check_window_start_failure() -> int:
+    """Окно Discord: Старт, устройство не открылось — переводчик остановлен, а не брошен в памяти."""
+    try:
+        import tkinter
+        tkinter.Tk().destroy()
+    except Exception as e:  # noqa: BLE001  (нет экрана)
+        print(f"SKIP окно Discord: tkinter без экрана ({e})")
+        return 0
+    import os
+    import shutil
+    import tempfile
+    work = Path(tempfile.mkdtemp())
+    for f in ROOT.glob("config*.yaml"):
+        shutil.copy(f, work)
+    shutil.copytree(ROOT / "glossaries", work / "glossaries")
+    os.chdir(work)
+    from live_transcriber.app_discord import DiscordApp
+    made = []
+
+    class VT(FakeVT):
+        def __init__(self, cfg, **kw):
+            super().__init__([])
+            made.append(self)
+
+        def start(self):
+            pass
+
+    def broken_run_local(cfg, vt, stop=None):
+        raise RuntimeError("устройство записи «Voicemeeter Aux Output» не найдено")
+
+    bot.VoiceTranslator, bot.run_local = VT, broken_run_local
+    app = DiscordApp()
+    app.v_overlay.set(False)
+    app._on_start()
+    t0 = time.time()
+    while time.time() - t0 < 10 and (not made or app.running or app.starting):
+        app.root.update()
+        time.sleep(0.05)
+    for _ in range(5):
+        app.root.update()
+    stopped = bool(made) and made[0].stopped == 1
+    idle = not app.running and not app.starting
+    app.root.destroy()
+    return ok(stopped and idle, f"Старт упал на устройстве: переводчик остановлен ({made[0].stopped if made else '—'} раз), "
+                                f"окно снова готово к Старту")
+
+
 def main() -> int:
     bad = check_dead_speaker() + check_two_callers() + check_waits_for_voice()
+    bad += check_run_local_broken_mic() + check_run_local_order() + check_window_start_failure()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 
