@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -34,6 +36,8 @@ class SessionOutput:
 
         self._segments: list[dict] = []
         self._markers: list[dict] = []
+        # Пишут несколько потоков: фразы — рабочий, маркер и финал — окно. Запись файла — под замком
+        self._lock = threading.Lock()
         # Дополнительные поля верхнего уровня JSON, например "stats" — итоги сессии (session_stats.py)
         self.meta: dict = {}
         self._rich_console = None
@@ -61,14 +65,15 @@ class SessionOutput:
             entry["source"] = segment.source
         if segment.translation:
             entry["translation"] = segment.translation
-        self._segments.append(entry)
 
         # Консольный вывод
         if self.use_console:
             self._print_segment(segment)
 
         # Обновляем JSON-файл (append-style, перезаписываем весь файл для валидности)
-        self._save_json()
+        with self._lock:
+            self._segments.append(entry)
+            self._save_json()
 
     def add_marker(self, time_seconds: float, label: str = "") -> None:
         """Добавляет маркер (важный момент) в сессию."""
@@ -78,8 +83,9 @@ class SessionOutput:
             "time_formatted": self._format_time(time_seconds),
             "label": label,
         }
-        self._markers.append(marker)
-        self._save_json()
+        with self._lock:
+            self._markers.append(marker)
+            self._save_json()
 
     def _print_segment(self, seg: SpeakerSegment) -> None:
         """Печатает сегмент в консоль."""
@@ -118,7 +124,12 @@ class SessionOutput:
         return f"{m:02d}:{s:02d}"
 
     def _save_json(self) -> None:
-        """Сохраняет все сегменты в JSON."""
+        """Сохраняет все сегменты в JSON. Зовётся под self._lock.
+
+        Пишем во временный файл и подменяем им старый: на диске всегда целая версия. Раньше open("w")
+        сначала обрезал файл, и одновременная запись фразы и Стопа оставляла битый JSON (28.10: 8 из 20
+        совпадений), а падение посреди записи — обрезок.
+        """
         data = {
             "session_start": self._start_time.isoformat(),
             "segments_count": len(self._segments),
@@ -127,12 +138,23 @@ class SessionOutput:
             "markers": self._markers,
         }
         data.update(self.meta)
+        tmp = self.filepath.with_name(self.filepath.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        for _ in range(5):
+            try:
+                os.replace(tmp, self.filepath)
+                return
+            except PermissionError:
+                time.sleep(0.05)        # Windows: файл на миг открыл антивирус или редактор
+        # Так и не подменился — пишем прямо в него: под замком гонки нет, а сессию не теряем
         with open(self.filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
     def finalize(self) -> str:
         """Финализирует сессию, возвращает путь к JSON."""
-        self._save_json()
+        with self._lock:
+            self._save_json()
         return str(self.filepath)
 
     @property
