@@ -39,6 +39,7 @@ LOCAL_PEER_ID = -1     # локальный режим: «собеседник»
 LOCAL_ME_ID = -2       # локальный режим: мой микрофон
 SILENCE_DB = -50.0     # тише — не распознаём: щелчок или уведомление, whisper на них сочиняет слова
 DIALOG_WINDOW_S = 60.0  # реплики старше минуты в общий контекст не идут: разговор уже о другом
+STOP_WAIT_S = 5.0      # сколько Стоп ждёт потоки: озвучку — доиграть фразу, рабочий — дописать реплику
 
 
 def _rms_db(audio) -> float:
@@ -278,6 +279,7 @@ class VoiceTranslator:
         self._overlay = overlay
         self._q: queue.Queue = queue.Queue(maxsize=200)
         self._stop = threading.Event()
+        self._stop_lock = threading.Lock()      # Стоп зовут окно и поток переводчика: второй ждёт первого
         self._lock = threading.Lock()
         self.streams: dict[int, _UserStream] = {}
         # Детектор конца фразы — один на процесс, общий для всех участников (ONNX-сессия потокобезопасна
@@ -486,21 +488,35 @@ class VoiceTranslator:
                     self._enqueue(st, seg)
 
     def stop(self) -> None:
-        if self._stop.is_set():
-            return                      # уже остановлен: итог второй раз не печатаем
-        self._stop.set()
-        self._q.put(None)
-        if self._speaker_thread is not None:
-            self._speak_q.put(None)
-        stats = getattr(self, "stats", None)
-        if stats is not None:
-            interims = getattr(self, "interims_shown", 0)
-            for line in stats.summary(self.spec_drafts, self.spec_used, interims):
-                self._on_status(line)
+        """Остановить и записать итоги. Зовут и окно, и поток переводчика, бывает одновременно:
+        второй вызов ждёт, пока первый допишет файл сессии, и ничего не делает."""
+        with self._stop_lock:
+            if self._stop.is_set():
+                return                  # уже остановлен: итог второй раз не печатаем
+            self._stop.set()
+            # Будим потоки, не дожидаясь места в очереди. Блокирующий put вешал Стоп и закрытие окна
+            # навсегда: поток озвучки по задумке завершается на любой ошибке, после этого его очередь
+            # забивается до предела. Циклы и так проверяют _stop, метка лишь будит пустую очередь
+            for q in (self._q, self._speak_q):
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+            # Озвучка доигрывает фразу (устройство закрывают после нас, писать в закрытое нельзя),
+            # рабочий поток дописывает реплику в файл сессии
+            me = threading.current_thread()
+            for t in (self._speaker_thread, self._thread):
+                if t is not None and t is not me:
+                    t.join(timeout=STOP_WAIT_S)
+            stats = getattr(self, "stats", None)
+            if stats is not None:
+                interims = getattr(self, "interims_shown", 0)
+                for line in stats.summary(self.spec_drafts, self.spec_used, interims):
+                    self._on_status(line)
+                if self._output:
+                    self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used, interims)
             if self._output:
-                self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used, interims)
-        if self._output:
-            self._output.finalize()
+                self._output.finalize()
 
     # ------------------------------------------------------------ audio in
     def user_lang(self, user_id: int) -> str:

@@ -412,8 +412,8 @@ def check_session_report(bot, cfg) -> int:
     vt._q, vt._speak_q = queue.Queue(), queue.Queue()
     vt._spec, vt._spec_lock = {}, threading.Lock()
     vt.spec_drafts = vt.spec_used = 0
-    vt._stop = threading.Event()
-    vt._speaker_thread = None
+    vt._stop, vt._stop_lock = threading.Event(), threading.Lock()
+    vt._speaker_thread = vt._thread = None
     vt._transcriber, vt._to_ja = FakeASR("Иду на точку."), FakeJa()
     vt._output = vt._overlay = None
     vt._warned_quiet = vt._warned_slow = True
