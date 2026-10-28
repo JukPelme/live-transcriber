@@ -278,20 +278,8 @@ class Pipeline:
             self._chat.start()
             self._print_status(f"Чат Twitch: #{self._chat.channel}, задержка стрима {cfg.twitch.delay_s:.0f} с")
 
-        # 3. Мониторинг источников
-        self._source_monitor = SourceMonitor(poll_interval=1.0)
-        self._source_monitor.start()
-        self._print_status("Мониторинг источников аудио...")
-
-        self._print_status("Инициализация диаризации (pitch/energy)...")
-        self._diarizer = HybridDiarizer(
-            source_monitor=self._source_monitor,
-            pitch_threshold=cfg.diarization.pitch_threshold,
-            energy_weight=cfg.diarization.energy_weight,
-            centroid_weight=cfg.diarization.centroid_weight,
-            max_speakers=cfg.diarization.max_speakers,
-            memory_s=cfg.diarization.memory_s,
-        )
+        # 3. Мониторинг источников и диаризация
+        self._start_diarization()
 
         # 4. Аудио-устройство
         self._capture = AudioCapture(
@@ -331,6 +319,26 @@ class Pipeline:
             "фильтр голоса": f"{self._profile.name}, порог {spk.threshold:.2f}" if on else "выкл",
             "промежуточные субтитры": f"каждые {interim_s:g} с" if interim_s else "выкл",
         }
+
+    def _start_diarization(self) -> None:
+        """Монитор источников и метки говорящих — только если диаризация включена. В пресете стрима она
+        выключена (говорит одна стримерша), а монитор всё равно опрашивал звуковые сессии Windows раз
+        в секунду, и результат никто не читал."""
+        cfg = self.config
+        if not cfg.diarization.enabled:
+            return
+        self._source_monitor = SourceMonitor(poll_interval=1.0)
+        self._source_monitor.start()
+        self._print_status("Мониторинг источников аудио...")
+        self._print_status("Инициализация диаризации (pitch/energy)...")
+        self._diarizer = HybridDiarizer(
+            source_monitor=self._source_monitor,
+            pitch_threshold=cfg.diarization.pitch_threshold,
+            energy_weight=cfg.diarization.energy_weight,
+            centroid_weight=cfg.diarization.centroid_weight,
+            max_speakers=cfg.diarization.max_speakers,
+            memory_s=cfg.diarization.memory_s,
+        )
 
     def _mt_name(self) -> str:
         """«google/gemini-3.5-flash-lite через google-ai-studio» — что на самом деле переводит."""

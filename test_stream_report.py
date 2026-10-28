@@ -415,6 +415,35 @@ def check_translator_crash(cfg) -> int:
               f"сбой переводчика виден в логе один раз ({len(said)}), субтитр оригиналом")
 
 
+def check_diarization_off() -> int:
+    """Диаризация выключена (пресет стрима: один говорящий) — монитор источников не опрашивает Windows зря."""
+    started = []
+
+    class Monitor:
+        def __init__(self, poll_interval=1.0): pass
+        def start(self): started.append("монитор")
+        def stop(self): pass
+
+    class Diarizer:
+        def __init__(self, **kw): started.append("диаризация")
+
+    real = pl.SourceMonitor, pl.HybridDiarizer
+    pl.SourceMonitor, pl.HybridDiarizer = Monitor, Diarizer
+    try:
+        cfg = load_config(str(ROOT / "config-stream.yaml"))
+        cfg.output.console = False
+        p = pl.Pipeline(cfg, keyboard=False, on_status=lambda m: None)
+        p._start_diarization()
+        off = (list(started), p._source_monitor, p._diarizer)
+        cfg.diarization.enabled = True
+        p._start_diarization()
+        on = list(started)
+    finally:
+        pl.SourceMonitor, pl.HybridDiarizer = real
+    return ok(off == ([], None, None) and on == ["монитор", "диаризация"],
+              f"диаризация выкл — монитор не запущен ({off[0]}), вкл — запущен ({on})")
+
+
 def check_config() -> int:
     s, d = load_config(str(ROOT / "config-stream.yaml")), load_config(str(ROOT / "config-discord.yaml"))
     return ok(s.overlay.interim_s == 2.5 and d.overlay.interim_s == 0.0,
@@ -427,7 +456,7 @@ def main() -> int:
     cfg.output.console = False
     cfg.speaker.enabled = False
     bad = check_whisper() + check_vad_short() + check_report(cfg) + check_interim(cfg) + check_config()
-    bad += check_translator_crash(cfg)
+    bad += check_translator_crash(cfg) + check_diarization_off()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 
