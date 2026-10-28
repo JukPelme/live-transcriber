@@ -622,8 +622,12 @@ class Pipeline:
                     self._last_mt_error = err
                     self._print_status(f"Перевод не удался: {err}")
             except Exception as e:  # noqa: BLE001
-                if self._debug:
-                    self._print_status(f"  MT error: {e}")
+                # Ошибки сети переводчик ловит сам (last_error) — сюда долетают только баги кода.
+                # Раньше без --debug их глотали: субтитры шли оригиналом, а в логе ни слова
+                err = f"{type(e).__name__}: {e}"
+                if err != self._last_mt_error:
+                    self._last_mt_error = err
+                    self._print_status(f"Перевод упал: {err}")
             rec["tr_s"] = time.perf_counter() - t_tr
 
         speaker_segment = SpeakerSegment(

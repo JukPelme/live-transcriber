@@ -394,6 +394,27 @@ def check_interim(cfg) -> int:
     return bad
 
 
+def check_translator_crash(cfg) -> int:
+    """Переводчик упал ошибкой кода: субтитр идёт оригиналом, причина — в лог один раз.
+
+    Ошибки сети переводчик ловит сам (last_error), сюда долетают только баги — раньше без --debug
+    их глотали молча, и субтитры просто шли по-японски."""
+    p = make(cfg)
+
+    class BrokenTr:
+        last_error = ""
+
+        def translate(self, text, commit=True):
+            raise TypeError("translate() got an unexpected keyword argument")
+
+    p._translator = BrokenTr()
+    p._process_segment(seg(60.0, 2.0))
+    p._process_segment(seg(63.0, 2.0))
+    said = [m for m in p.log if "Перевод упал" in m]
+    return ok(len(said) == 1 and "TypeError" in said[0] and p._overlay.pushed[-1][0] == "テスト",
+              f"сбой переводчика виден в логе один раз ({len(said)}), субтитр оригиналом")
+
+
 def check_config() -> int:
     s, d = load_config(str(ROOT / "config-stream.yaml")), load_config(str(ROOT / "config-discord.yaml"))
     return ok(s.overlay.interim_s == 2.5 and d.overlay.interim_s == 0.0,
@@ -406,6 +427,7 @@ def main() -> int:
     cfg.output.console = False
     cfg.speaker.enabled = False
     bad = check_whisper() + check_vad_short() + check_report(cfg) + check_interim(cfg) + check_config()
+    bad += check_translator_crash(cfg)
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 
