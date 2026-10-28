@@ -269,6 +269,34 @@ class AppConfig:
     # его настройки личный файл меняет («секция.ключ») — это печатается при старте
     source_preset: str = ""
     overrides: list = field(default_factory=list)
+    unknown: list = field(default_factory=list)     # ключи, которых программа не знает (unknown_line)
+
+
+SECTIONS = {"audio": AudioConfig, "vad": VADConfig, "transcription": TranscriptionConfig,
+            "diarization": DiarizationConfig, "output": OutputConfig, "translation": TranslationConfig,
+            "overlay": OverlayConfig, "speaker": SpeakerConfig, "twitch": TwitchConfig, "discord": DiscordConfig}
+
+
+def _unknown_keys(raw: dict) -> list[str]:
+    """«секция.ключ» и секции, которых программа не знает. _merge их молча выкидывает, и опечатка
+    в личном конфиге (my_silense_s) не применялась, а в списке «твои настройки» выглядела своей."""
+    out = []
+    for sec, vals in (raw or {}).items():
+        dc = SECTIONS.get(sec)
+        if dc is None:
+            out.append(sec)
+        elif isinstance(vals, dict):
+            out += [f"{sec}.{k}" for k in vals if k not in dc.__dataclass_fields__]
+    return out
+
+
+def unknown_line(cfg) -> str:
+    """Строка для лога о неизвестных ключах конфига; пусто, если таких нет."""
+    unknown = list(getattr(cfg, "unknown", []) or [])
+    if not unknown:
+        return ""
+    return ("ВНИМАНИЕ: в конфиге нет таких настроек, они не применяются (опечатка или устарели): "
+            + ", ".join(unknown))
 
 
 def _merge(dc_class, data: dict):
@@ -328,18 +356,8 @@ def load_config(path: str | Path = "config.yaml", resolve_device: bool = True) -
         with open(base, "r", encoding="utf-8") as f:
             raw, changed = overlay_config(yaml.safe_load(f) or {}, raw)
 
-    cfg = AppConfig(
-        audio=_merge(AudioConfig, raw.get("audio")),
-        vad=_merge(VADConfig, raw.get("vad")),
-        transcription=_merge(TranscriptionConfig, raw.get("transcription")),
-        diarization=_merge(DiarizationConfig, raw.get("diarization")),
-        output=_merge(OutputConfig, raw.get("output")),
-        translation=_merge(TranslationConfig, raw.get("translation")),
-        overlay=_merge(OverlayConfig, raw.get("overlay")),
-        speaker=_merge(SpeakerConfig, raw.get("speaker")),
-        twitch=_merge(TwitchConfig, raw.get("twitch")),
-        discord=_merge(DiscordConfig, raw.get("discord")),
-    )
+    cfg = AppConfig(**{sec: _merge(dc, raw.get(sec)) for sec, dc in SECTIONS.items()})
+    cfg.unknown = _unknown_keys(raw)
     if base is not None:
         cfg.source_preset = base.name
         cfg.overrides = changed

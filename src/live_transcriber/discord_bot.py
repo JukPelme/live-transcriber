@@ -24,7 +24,7 @@ from typing import Optional
 
 import numpy as np
 
-from .config import AppConfig, load_config
+from .config import AppConfig, load_config, unknown_line
 from .diarizer import SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
@@ -328,6 +328,8 @@ class VoiceTranslator:
         # Личный конфиг поверх пресета: видно, что человек поменял у себя (и что там устарело)
         if getattr(cfg, "source_preset", ""):
             self._on_status(overrides_line(cfg))
+        if unknown_line(cfg):
+            self._on_status(unknown_line(cfg))
         from .turn_detector import make_turn_detector
         self._turn = make_turn_detector(cfg.vad, log=self._on_status)
         if cfg.discord.peer_diarization:

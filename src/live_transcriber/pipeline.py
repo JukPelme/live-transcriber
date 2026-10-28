@@ -16,7 +16,7 @@ from typing import Optional
 import numpy as np
 
 from .audio_capture import AudioCapture, find_loopback_device, list_devices
-from .config import AppConfig
+from .config import AppConfig, unknown_line
 from .diarizer import HybridDiarizer, SpeakerSegment
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
@@ -142,6 +142,8 @@ class Pipeline:
                                + (f", твои настройки ({len(ov)}): {', '.join(ov[:12])}"
                                   + (f" и ещё {len(ov) - 12}" if len(ov) > 12 else "") if ov
                                   else ": своих настроек нет, всё из пресета"))
+        if unknown_line(cfg):
+            self._print_status(unknown_line(cfg))
 
         # 1. Output
         self._output = SessionOutput(

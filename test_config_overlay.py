@@ -72,6 +72,16 @@ def main() -> int:
         out, changed = overlay_config({"a": {"x": 1}, "b": 2}, {"a": {"y": 3}, "c": {"z": 1}, "b": 2})
         bad += ok(out == {"a": {"x": 1, "y": 3}, "b": 2, "c": {"z": 1}} and changed == ["a.y", "c"],
                   f"наложение: {out}, своё {changed}")
+
+        # Опечатка в личном файле: настройка молча не применялась, а в логе выглядела «своей»
+        (tmp / "config-my-discord.yaml").write_text(
+            "discord:\n  my_silense_s: 1.2\n  local_mic_gain: 2.0\nvadd:\n  threshold: 0.4\n", encoding="utf-8")
+        typo = load_config(tmp / "config-my-discord.yaml")
+        from live_transcriber.config import unknown_line
+        line = unknown_line(typo)
+        bad += ok(typo.unknown == ["discord.my_silense_s", "vadd"] and preset.unknown == []
+                  and "discord.my_silense_s" in line and "vadd" in line and unknown_line(preset) == "",
+                  f"неизвестные ключи названы: {typo.unknown}; «{line}»")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
