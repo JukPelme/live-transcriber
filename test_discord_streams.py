@@ -456,6 +456,7 @@ def check_session_report(bot, cfg) -> int:
     vt._spec, vt._spec_lock = {}, threading.Lock()
     vt.spec_drafts = vt.spec_used = 0
     vt._stop, vt._stop_lock = threading.Event(), threading.Lock()
+    vt._lock, vt.streams = threading.Lock(), {}     # Стоп отпускает потоки собеседников и модели
     vt._speaker_thread = vt._thread = None
     vt._transcriber, vt._to_ja = FakeASR("Иду на точку."), FakeJa()
     vt._output = vt._overlay = None

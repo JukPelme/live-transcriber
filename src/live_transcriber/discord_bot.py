@@ -26,6 +26,7 @@ import numpy as np
 
 from .config import AppConfig, load_config, unknown_line
 from .diarizer import SpeakerSegment
+from .gpu_memory import release_gpu_memory
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
 from .session_stats import SessionStats, net_line, probe_connection
@@ -519,6 +520,18 @@ class VoiceTranslator:
                     self._output.meta["stats"] = stats.as_dict(self.spec_drafts, self.spec_used, interims)
             if self._output:
                 self._output.finalize()
+            self._free_models()
+
+    def _free_models(self) -> None:
+        """Отпустить модели на Стопе. Потоки собеседников держат колбэки переводчика, а такую связку
+        по кругу освобождает только полный проход сборщика мусора. Без этого whisper, клон и детекторы
+        оставались в видеопамяти, и каждый Старт грузил рядом ещё комплект (01.11)."""
+        with self._lock:
+            self.streams.clear()
+        self._transcriber = self._translator = self._to_ja = self._tts = self._diar = self._turn = None
+        line = release_gpu_memory()
+        if line:
+            self._on_status(line)
 
     # ------------------------------------------------------------ audio in
     def user_lang(self, user_id: int) -> str:
@@ -692,7 +705,10 @@ class VoiceTranslator:
             try:
                 self._process(job)
             except Exception as e:  # noqa: BLE001
-                self._on_status(f"ошибка обработки: {e}")
+                # Фраза, которую Стоп не дождался, падает на уже отпущенных моделях. Это не ошибка
+                # сессии, и в лог после «остановлено» она не идёт
+                if not self._stop.is_set():
+                    self._on_status(f"ошибка обработки: {e}")
 
     # ------------------------------------------------------------ speak (шаг 2)
     def _warn_slow(self, dt: float, who: str) -> None:

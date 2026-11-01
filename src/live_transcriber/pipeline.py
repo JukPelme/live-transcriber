@@ -18,6 +18,7 @@ import numpy as np
 from .audio_capture import AudioCapture, find_loopback_device, list_devices
 from .config import AppConfig, unknown_line
 from .diarizer import HybridDiarizer, SpeakerSegment
+from .gpu_memory import release_gpu_memory
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
 from .session_stats import SessionStats
@@ -408,6 +409,16 @@ class Pipeline:
                     self._print_status(f"Текст: {txt_path}")
                 except Exception:
                     pass
+        self._free_models()
+
+    def _free_models(self) -> None:
+        """Отпустить модели на Стопе. Окно держит конвейер до своего события «остановлено», а внутри
+        него связки по кругу (захват звука и незапущенный поток клавиш держат колбэки конвейера).
+        Без этого whisper оставался в видеопамяти, и каждый Старт грузил рядом ещё один (01.11)."""
+        self._transcriber = self._translator = self._embedder = self._enroller = None
+        line = release_gpu_memory()
+        if line:
+            self._print_status(line)
 
     def _report(self) -> None:
         """Итоги сессии в лог и в JSON (поле stats): задержка субтитра и куда делась речь."""
