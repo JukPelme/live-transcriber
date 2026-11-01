@@ -467,6 +467,7 @@ class DiscordApp:
 
     def _set_stopped(self) -> None:
         self.running = self.starting = False
+        self._vt = None                 # старый переводчик не держим до следующего Старта (память, 01.11)
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
         self.status.configure(text="остановлено", foreground=DIM)

@@ -256,9 +256,12 @@ def check_window_start_failure() -> int:
         app.root.update()
     stopped = bool(made) and made[0].stopped == 1
     idle = not app.running and not app.starting
+    # Окно не держит старый переводчик до следующего Старта (память, 01.11)
+    forgot = app._vt is None
     app.root.destroy()
-    return ok(stopped and idle, f"Старт упал на устройстве: переводчик остановлен ({made[0].stopped if made else '—'} раз), "
-                                f"окно снова готово к Старту")
+    return ok(stopped and idle and forgot,
+              f"Старт упал на устройстве: переводчик остановлен ({made[0].stopped if made else '—'} раз), "
+              f"окно его забыло ({forgot}) и снова готово к Старту")
 
 
 def main() -> int:
