@@ -310,6 +310,7 @@ def main() -> int:
         wait_quiet(vt, player)
 
     print("", flush=True)
+    diar_on = vt._diar is not None              # Стоп отпускает модели: смотрим до него
     vt.stop()                                   # печатает ИТОГИ СЕССИИ и пишет их в JSON
     stats = vt.stats.as_dict(vt.spec_drafts, vt.spec_used)
 
@@ -348,7 +349,7 @@ def main() -> int:
         missed = [n for n, h in hits if not h]
         verdict.append(f"[{'+' if n_hit >= 5 else '-'}] словарь игры в субтитрах: {n_hit} из {len(hits)}"
                        + (f" (нет: {', '.join(missed)})" if missed else ""))
-        if vt._diar is None:
+        if not diar_on:
             verdict.append("[x] различение голосов выключено (peer_diarization: false) — включи и запусти снова")
         else:
             labeled = [(r["t"], r.get("label", "")) for r in stats["peer_phrases"]]

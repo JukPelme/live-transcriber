@@ -135,7 +135,9 @@ class EnergyVAD:
         return seg if len(audio) / self.sr >= self.min_speech_s else None
 
 
-def check_dry_run() -> int:
+def check_dry_run(diar: bool = False) -> int:
+    """diar=True: в конфиге включено различение голосов собеседников (модель — заглушка)."""
+    import live_transcriber.config as cfg_mod
     import live_transcriber.discord_bot as bot
     import live_transcriber.llm_translator as lt
     import live_transcriber.tts_qwen as tq
@@ -182,8 +184,31 @@ def check_dry_run() -> int:
             x = (np.sin(np.arange(int(0.6 * 48000)) * 0.05) * 9000).astype(np.int16)
             return np.repeat(x, 2).tobytes()
 
+    class FakeDiar:
+        """Различение голосов: реплики по очереди первому и второму голосу."""
+        last_ms = 1.0
+
+        def __init__(self, **kw):
+            self.n = 0
+
+        def load(self):
+            pass
+
+        def speakers(self, audio):
+            self.n += 1
+            return [self.n % 2], None
+
     saved = (bot.SileroVAD, bot.make_transcriber, bot.probe_connection, lt.LLMTranslator, tq.QwenCloneTTS,
              td.make_turn_detector, st.MINE, st.wait_quiet)
+    saved_cfg, saved_dn = cfg_mod.load_config, sys.modules.get("live_transcriber.diarizer_nemotron")
+    if diar:
+        def load_with_diar(*a, **k):
+            c = saved_cfg(*a, **k)
+            c.discord.peer_diarization = True
+            return c
+
+        cfg_mod.load_config = load_with_diar
+        stub("live_transcriber.diarizer_nemotron", NemotronDiarizer=FakeDiar)
     bot.SileroVAD = EnergyVAD
     bot.make_transcriber = lambda cfg_t: FakeASR()
     bot.probe_connection = lambda *a, **k: {"host": "openrouter.ai", "connect_s": 0.01, "dns_s": 0.0,
@@ -213,6 +238,11 @@ def check_dry_run() -> int:
             os.chdir(cwd)
             (bot.SileroVAD, bot.make_transcriber, bot.probe_connection, lt.LLMTranslator, tq.QwenCloneTTS,
              td.make_turn_detector, st.MINE, st.wait_quiet) = saved
+            cfg_mod.load_config = saved_cfg
+            if saved_dn is not None:
+                sys.modules["live_transcriber.diarizer_nemotron"] = saved_dn
+            else:
+                sys.modules.pop("live_transcriber.diarizer_nemotron", None)
         text = buf.getvalue()
         files = sorted(p.name for p in (Path(d) / "sessions").glob("*")) if (Path(d) / "sessions").exists() else []
         bad += ok(code == 0, f"сухой прогон завершился: код {code}, {time.time() - t0:.0f} с")
@@ -221,15 +251,20 @@ def check_dry_run() -> int:
                   f"файлы: {files}")
         bad += ok("ИТОГИ СЕССИИ" in text and "САМОПРОВЕРКА — ВЕРДИКТ" in text, "итоги и вердикт напечатаны")
         bad += ok("клон заговорил на 2 из 2" in text, "клон заговорил на обе свои фразы")
-        bad += ok("различение голосов выключено" in text and "словарь игры в субтитрах" in text,
-                  "вердикт по собеседникам: словарь и различение голосов")
+        if diar:
+            # Стоп отпускает модели (память, 01.11): включено ли различение, вердикт знает и после него
+            bad += ok("голоса собеседников: верно" in text and "различение голосов выключено" not in text,
+                      "различение голосов включено: вердикт считает верные номера голосов")
+        else:
+            bad += ok("различение голосов выключено" in text and "словарь игры в субтитрах" in text,
+                      "вердикт по собеседникам: словарь и различение голосов")
         if bad or os.environ.get("SHOW_SELFTEST"):     # SHOW_SELFTEST=1 — показать вывод целиком
             print(text[-4000:])
     return bad
 
 
 def main() -> int:
-    bad = check_helpers() + check_dry_run()
+    bad = check_helpers() + check_dry_run() + check_dry_run(diar=True)
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 
