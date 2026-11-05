@@ -132,6 +132,7 @@ def check_mine_beam(bot, cfg) -> int:
         initial_prompt = "わらび、デッドロック。"
 
         def transcribe(self, **kw):
+            seen["n"] = len(kw["audio"])
             seen["beam"] = self.beam_size
             seen["prompt"] = self.initial_prompt
             seen["lang"] = self.language
@@ -143,12 +144,15 @@ def check_mine_beam(bot, cfg) -> int:
     vt.debug = False
     vt._on_debug = lambda *a: None
     vt._on_status = lambda *a: None
-    seg = types.SimpleNamespace(audio=np.zeros(1600, dtype=np.float32), start_time=0.0, end_time=1.0)
+    seg = bot.SpeechSegment(audio=np.zeros(1600, dtype=np.float32), start_time=0.0, end_time=0.1,
+                            pre_audio=np.ones(800, dtype=np.float32), post_audio=np.ones(400, dtype=np.float32))
     vt._process_mine(types.SimpleNamespace(segment=seg, lang="ru", name="я", user_id=bot.LOCAL_ME_ID))
+    ok_pad = seen.get("n") == 2800
+    print(f"{'OK  ' if ok_pad else 'FAIL'} своя речь: в whisper фраза с запасом до и после ({seen.get('n')} сэмплов, ждём 2800)")
 
     ok_wide = seen.get("beam") == cfg.discord.mine_beam_size
     ok_back = vt._transcriber.beam_size == 3
-    ok_prompt = seen.get("prompt") is None and seen.get("lang") == "ru"
+    ok_prompt = seen.get("prompt") is None and seen.get("lang") == "ru" and ok_pad
     print(f"{'OK  ' if ok_wide else 'FAIL'} своя речь: beam={seen.get('beam')} (ждём {cfg.discord.mine_beam_size})")
     print(f"{'OK  ' if ok_back else 'FAIL'} после фразы beam вернулся к {vt._transcriber.beam_size} (ждём 3)")
     print(f"{'OK  ' if ok_prompt else 'FAIL'} японская подсказка снята, язык ru")
@@ -270,6 +274,7 @@ class FakeASR:
 
     def transcribe(self, audio, sample_rate, start_time, end_time):
         self.calls += 1
+        self.lens = getattr(self, "lens", []) + [len(audio)]
         if self._last_text and self.text in self._last_text:
             self._last_text = ""
             return None
@@ -500,13 +505,15 @@ def check_session_report(bot, cfg) -> int:
     vt._diar = None
     vt._transcriber = FakeASR("いくよ")
     vt._label_speaker = lambda j: "собеседник:2"
-    pseg = bot.SpeechSegment(audio=tone.copy(), start_time=9.0, end_time=10.0, tail_s=0.5)
+    pseg = bot.SpeechSegment(audio=tone.copy(), start_time=9.0, end_time=10.0, tail_s=0.5,
+                             pre_audio=tone[:4800].copy(), post_audio=tone[:4800].copy())
     pjob = bot.UserJob(bot.LOCAL_PEER_ID, "собеседник", "ja", pseg)
     vt._process(pjob)
     prec = vt.stats.peer[0] if vt.stats.peer else {}
-    ok = prec.get("label") == "собеседник:2" and prec.get("shown_s", 0) >= 0.5 and prec.get("tr_s") is not None
+    ok = (prec.get("label") == "собеседник:2" and prec.get("shown_s", 0) >= 0.5 and prec.get("tr_s") is not None
+          and vt._transcriber.lens == [len(tone) + 9600])
     print(f"{'OK  ' if ok else 'FAIL'} собеседник: субтитр через {prec.get('shown_s', 0):.2f}с от конца речи, "
-          f"голос {prec.get('label')}")
+          f"голос {prec.get('label')}, в whisper с запасом ({vt._transcriber.lens} сэмплов)")
     bad += not ok
 
     # --- остановка: итог в лог один раз и в JSON сессии

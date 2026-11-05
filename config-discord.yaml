@@ -34,6 +34,10 @@ vad:
   turn_check_silence_s: 0.25
   turn_budget_ms: 120        # если на твоём железе инференс медленнее — детектор сам отключится и скажет
   turn_provider: "auto"      # auto | cpu | cuda (cuda требует onnxruntime-gpu, берёт fp32-версию 32 МБ)
+  # Запас звука до и после фразы — только для whisper: детектор открывает фразу чуть позже начала слова.
+  # Замер 05.11 (whisper small): «ヘイズのウルト» без запаса → «ページ…», с ним — верно; 0 = без запаса
+  pre_roll_s: 0.3
+  post_roll_s: 0.3
 
 transcription:
   # Движок: "whisper" | "qwen3-asr" (Qwen3-ASR-1.7B: на японском ~25% меньше ошибок, чем turbo; pip install qwen-asr)

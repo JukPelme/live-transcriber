@@ -144,6 +144,7 @@ class FakeASR:
         self._last_text, self.last_reject, self.last_drops = "", "", {}
 
     def transcribe(self, audio, sample_rate, start_time, end_time):
+        self.lens = getattr(self, "lens", []) + [len(audio)]
         text, reject, drops = self.script.pop(0) if self.script else ("テスト", "", {})
         if text == "BOOM":
             raise RuntimeError("cuda упала")
@@ -229,8 +230,13 @@ def check_report(cfg) -> int:
     # 1. Обычная фраза: задержка по этапам от конца речи, субтитр с ключом фразы
     p = make(cfg)
     t0 = time.perf_counter()
-    p._process_segment(seg(5.0, 2.0, tail=0.5), queued_at=t0, picked_at=t0 + 0.02)
+    s1 = seg(5.0, 2.0, tail=0.5)
+    s1.pre_audio, s1.post_audio = TONE[:4800].copy(), TONE[:4800].copy()     # запас 0.3 с (vad.pre_roll_s)
+    p._process_segment(s1, queued_at=t0, picked_at=t0 + 0.02)
     rec = p.stats.peer[0] if p.stats.peer else {}
+    bad += ok(getattr(p._transcriber, "lens", None) == [2 * SR + 9600] and rec.get("dur") == 2.0,
+              f"в whisper фраза с запасом до и после ({getattr(p._transcriber, 'lens', None)}), в итогах — только речь "
+              f"({rec.get('dur')} с)")
     bad += ok(rec.get("wait_s") == 0.5 and abs(rec.get("queue_s", 0) - 0.02) < 1e-6 and rec.get("dur") == 2.0
               and rec.get("asr_s") is not None and rec.get("tr_s") is not None and rec.get("shown_s", 0) >= 0.5,
               f"фраза: пауза {rec.get('wait_s')}, очередь {rec.get('queue_s', 0):.2f}, показ через {rec.get('shown_s', 0):.2f} с")
@@ -338,7 +344,11 @@ def check_interim(cfg) -> int:
     p = make(cfg)
     p._transcriber._last_text = "前のフレーズ"
     p._transcriber.script = [("まず左を", "", {})]
-    p._interim(seg(5.0, 2.5))
+    s2 = seg(5.0, 2.5)
+    s2.pre_audio = TONE[:4800].copy()                       # запас 0.3 с до начала (vad.pre_roll_s)
+    p._interim(s2)
+    bad += ok(getattr(p._transcriber, "lens", None) == [int(2.5 * SR) + 4800],
+              f"в whisper промежуточный кусок с запасом до начала ({getattr(p._transcriber, 'lens', None)})")
     bad += ok(p._overlay.pushed == [("ru:まず左を", ("stream", 5.0), True)] and p._translator.calls == [("まず左を", False)]
               and p._transcriber._last_text == "前のフレーズ" and not p._output.segments and not p.stats.peer
               and p.interims_shown == 1,

@@ -175,6 +175,8 @@ class Pipeline:
             turn_check_silence_s=cfg.vad.turn_check_silence_s,
             interim_every_s=interim_s,
             on_interim=self._on_interim if interim_s > 0 else None,
+            pre_roll_s=cfg.vad.pre_roll_s,
+            post_roll_s=cfg.vad.post_roll_s,
         )
 
         self._print_status(f"Загрузка ASR: {cfg.transcription.qwen_model if cfg.transcription.backend == 'qwen3-asr' else cfg.transcription.model}...")
@@ -606,7 +608,7 @@ class Pipeline:
 
         t_asr = time.perf_counter()
         result = self._transcriber.transcribe(
-            audio=segment.audio,
+            audio=segment.asr_audio(),                  # с запасом 0.3 с до и после (vad.pre_roll_s)
             sample_rate=segment.sample_rate,
             start_time=segment.start_time,
             end_time=segment.end_time,
@@ -795,7 +797,7 @@ class Pipeline:
         tr_ = self._transcriber
         saved_last = getattr(tr_, "_last_text", None)
         try:
-            res = tr_.transcribe(audio=segment.audio, sample_rate=segment.sample_rate,
+            res = tr_.transcribe(audio=segment.asr_audio(), sample_rate=segment.sample_rate,
                                  start_time=segment.start_time, end_time=segment.end_time)
         finally:
             if saved_last is not None:

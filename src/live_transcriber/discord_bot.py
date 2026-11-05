@@ -234,7 +234,8 @@ class _UserStream:
                              speculate_silence_s=cfg.vad.turn_check_silence_s if speculate else 0.0,
                              on_tentative=(lambda seg: on_tentative(self, seg)) if speculate else None,
                              interim_every_s=interim_s if interim else 0.0,
-                             on_interim=(lambda seg: on_interim(self, seg)) if interim else None)
+                             on_interim=(lambda seg: on_interim(self, seg)) if interim else None,
+                             pre_roll_s=cfg.vad.pre_roll_s, post_roll_s=cfg.vad.post_roll_s)
         self._buf = np.zeros(0, dtype=np.float32)
         self.last_audio = time.time()
 
@@ -652,7 +653,7 @@ class VoiceTranslator:
         tr_.language = job.lang
         saved_last = getattr(tr_, "_last_text", None)
         try:
-            res = tr_.transcribe(audio=job.segment.audio, sample_rate=TARGET_SR,
+            res = tr_.transcribe(audio=job.segment.asr_audio(), sample_rate=TARGET_SR,
                                  start_time=job.segment.start_time, end_time=job.segment.end_time)
         finally:
             if saved_last is not None:
@@ -924,7 +925,7 @@ class VoiceTranslator:
         saved_last = getattr(tr, "_last_text", None)
         t0 = time.perf_counter()
         try:
-            res = tr.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
+            res = tr.transcribe(audio=seg.asr_audio(), sample_rate=TARGET_SR,
                                 start_time=seg.start_time, end_time=seg.end_time)
         finally:
             if saved_prompt is not None:
@@ -1121,7 +1122,7 @@ class VoiceTranslator:
             rec["label"] = name
         self._transcriber.language = job.lang
         t_asr = time.perf_counter()
-        res = self._transcriber.transcribe(audio=seg.audio, sample_rate=TARGET_SR,
+        res = self._transcriber.transcribe(audio=seg.asr_audio(), sample_rate=TARGET_SR,
                                            start_time=seg.start_time, end_time=seg.end_time)
         rec["asr_s"] = time.perf_counter() - t_asr
         if res is None:

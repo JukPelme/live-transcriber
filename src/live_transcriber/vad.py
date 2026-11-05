@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -21,6 +22,16 @@ class SpeechSegment:
     # Сколько тишины после речи VAD прождал до закрытия фразы (с) — отчёт о задержке считает
     # время «от конца речи», а не от момента, когда фраза ушла в работу (session_stats.py)
     tail_s: float = 0.0
+    # Запас исходного звука до и после фразы (vad.pre_roll_s / post_roll_s) — только для распознавания,
+    # см. asr_audio. Сама фраза (audio, start_time) прежняя: по ней фильтры, итоги и ключ черновика
+    pre_audio: Optional[np.ndarray] = None
+    post_audio: Optional[np.ndarray] = None
+
+    def asr_audio(self) -> np.ndarray:
+        """Звук для whisper: фраза с запасом до и после. Детектор открывает фразу чуть позже начала
+        слова: без запаса «ヘイズのウルト» распознавалось «ページ…» (замер 05.11, диалог 73.6% → 75.6%)."""
+        parts = [p for p in (self.pre_audio, self.audio, self.post_audio) if p is not None and len(p)]
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)
 
 
 class SileroVAD:
@@ -53,7 +64,8 @@ class SileroVAD:
                  sample_rate: int = 16000, turn_detector=None,
                  turn_check_silence_s: float = 0.25,
                  speculate_silence_s: float = 0.0, on_tentative=None,
-                 interim_every_s: float = 0.0, on_interim=None):
+                 interim_every_s: float = 0.0, on_interim=None,
+                 pre_roll_s: float = 0.0, post_roll_s: float = 0.0):
         self.threshold = threshold
         self.min_speech_s = min_speech_s
         self.silence_s = silence_s
@@ -97,6 +109,13 @@ class SileroVAD:
         # Обрывки речи короче min_speech_s выбрасываются молча — считаем их для итогов сессии
         self.short_dropped: int = 0
         self.short_dropped_s: float = 0.0
+        # Запас для распознавания (SpeechSegment.asr_audio): тихие куски копятся в кольце, только пока фразы
+        # нет; с началом речи они уходят в её pre_audio, и кольцо пустеет. Поэтому запас следующей фразы —
+        # только звук после закрытия этой, а после разреза по длине посреди речи его нет вовсе
+        self.pre_roll_n = int(max(0.0, float(pre_roll_s or 0.0)) * sample_rate)
+        self.post_roll_n = int(max(0.0, float(post_roll_s or 0.0)) * sample_rate)
+        self._ring: deque = deque(maxlen=-(-self.pre_roll_n // CHUNK) + 1 if self.pre_roll_n else 0)
+        self._pre_audio: Optional[np.ndarray] = None
 
     def reset(self) -> None:
         """Сброс состояния VAD (между сессиями)."""
@@ -109,6 +128,8 @@ class SileroVAD:
         self._draft_state = 0
         self._interim_at = 0.0
         self._carry = np.zeros(0, dtype=np.float32)
+        self._ring.clear()
+        self._pre_audio = None
         self._model.reset_states()
 
     def process_frame(self, frame: np.ndarray) -> Optional[SpeechSegment]:
@@ -152,6 +173,9 @@ class SileroVAD:
             # Речь
             if self._speech_start is None:
                 self._speech_start = current_time
+                if self._ring:
+                    self._pre_audio = np.concatenate(self._ring)[-self.pre_roll_n:]
+                    self._ring.clear()
             self._speech_buffer.append(chunk)
             self._silence_samples = 0
             # Речь продолжилась — на следующей паузе детектор спросим заново
@@ -194,6 +218,8 @@ class SileroVAD:
         else:
             # Тишина
             self._low_prob_samples = 0
+            if self._speech_start is None and self.pre_roll_n:
+                self._ring.append(chunk)          # возможный запас перед следующей фразой
             if self._speech_start is not None:
                 self._speech_buffer.append(chunk)
                 self._silence_samples += len(chunk)
@@ -245,14 +271,16 @@ class SileroVAD:
             return None
         audio = np.concatenate(self._speech_buffer)
 
-        # Отрезаем trailing silence
+        # Отрезаем trailing silence; её начало (post_roll) — хвостовой запас для распознавания
         trim_samples = self._silence_samples
         tail_s = 0.0
+        post = None
         if trim_samples > 0 and trim_samples < len(audio):
+            post = audio[len(audio) - trim_samples:][:self.post_roll_n] if self.post_roll_n else None
             audio = audio[:-trim_samples]
             tail_s = trim_samples / self.sample_rate
 
-        # Фильтр коротких сегментов
+        # Фильтр коротких сегментов — по самой речи, без запаса: щелчок с запасом длиннее не становится
         if len(audio) / self.sample_rate < self.min_speech_s:
             return None
 
@@ -263,6 +291,8 @@ class SileroVAD:
             end_time=start + len(audio) / self.sample_rate,
             sample_rate=self.sample_rate,
             tail_s=tail_s,
+            pre_audio=self._pre_audio,
+            post_audio=post,
         )
 
     def _finalize_segment(self) -> Optional[SpeechSegment]:
@@ -285,5 +315,6 @@ class SileroVAD:
         self._turn_asked = False
         self._draft_state = 0
         self._interim_at = 0.0
+        self._pre_audio = None          # иначе фраза без тишины перед ней (разрез по длине) взяла бы чужой запас
         self._model.reset_states()
         return segment

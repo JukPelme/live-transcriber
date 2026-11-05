@@ -34,6 +34,10 @@ class VADConfig:
     turn_check_silence_s: float = 0.25
     turn_budget_ms: float = 120.0     # медленнее — детектор не оправдывает себя, выключаем. 0 = не проверять
     turn_provider: str = "auto"       # auto | cpu | cuda (cuda требует onnxruntime-gpu)
+    # Запас исходного звука до и после фразы — только для распознавания (SpeechSegment.asr_audio):
+    # детектор открывает фразу чуть позже начала слова. 0 = без запаса, как до 05.11
+    pre_roll_s: float = 0.3
+    post_roll_s: float = 0.3
 
 
 @dataclass

@@ -74,6 +74,8 @@ def main():
         soft_cut_prob=cfg.vad.soft_cut_prob,
         max_speech_s=cfg.vad.max_speech_s,
         sample_rate=cfg.audio.sample_rate,
+        pre_roll_s=cfg.vad.pre_roll_s,
+        post_roll_s=cfg.vad.post_roll_s,
     )
 
     print(f"Загрузка Whisper ({cfg.transcription.model}, {cfg.transcription.language})...")
@@ -153,7 +155,7 @@ def main():
 
             t0 = time.perf_counter()
             result = transcriber.transcribe(
-                audio=seg.audio, sample_rate=seg.sample_rate,
+                audio=seg.asr_audio(), sample_rate=seg.sample_rate,
                 start_time=seg.start_time, end_time=seg.end_time,
             )
             stats["asr_s"] += time.perf_counter() - t0

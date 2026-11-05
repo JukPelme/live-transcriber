@@ -105,6 +105,7 @@ class FakeASR:
 
     def transcribe(self, audio, sample_rate, start_time, end_time):
         self.calls += 1
+        self.lens = getattr(self, "lens", []) + [len(audio)]
         text = "まず左" if len(audio) < 50000 else "まず左を切って"
         if self._last_text and text in self._last_text:
             self._last_text = ""
@@ -174,7 +175,8 @@ def check_bot() -> int:
 
     tone = (np.sin(np.arange(16000 * 6) * 0.05) * 0.3).astype(np.float32)
     st = types.SimpleNamespace(user_id=bot.LOCAL_PEER_ID, name="собеседник", lang="ja")
-    part = bot.SpeechSegment(audio=tone[: 16000 * 2], start_time=7.0, end_time=9.0)
+    part = bot.SpeechSegment(audio=tone[: 16000 * 2], start_time=7.0, end_time=9.0,
+                             pre_audio=tone[:4800].copy())          # запас 0.3 с до начала (vad.pre_roll_s)
     final = bot.SpeechSegment(audio=tone, start_time=7.0, end_time=13.0, tail_s=0.5)
 
     # Очередь: кусок встаёт, только если рабочий поток свободен
@@ -198,6 +200,7 @@ def check_bot() -> int:
     bad += ok(vt._transcriber._last_text == "прошлая фраза" and vt._translator.calls == [("まず左", False)]
               and vt._diar.calls == 0,
               "память whisper откатана, перевод без записи в контекст, голоса не различались")
+    bad += ok(vt._transcriber.lens == [16000 * 2 + 4800], f"в whisper кусок с запасом до начала ({vt._transcriber.lens})")
 
     # Итог той же фразы: тот же ключ, обычный субтитр, и после него поздний кусок не пишется
     vt._process(bot.UserJob(st.user_id, st.name, st.lang, final))
