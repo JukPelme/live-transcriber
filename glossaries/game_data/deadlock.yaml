@@ -3,7 +3,10 @@
 # Файл пересобирается целиком — руками не правь. Свои названия и то, как реально говорят
 # («拡マガ», «ульта»), пиши в glossaries/deadlock.yaml: он идёт первым, а повторы отсюда отбрасываются.
 # ru — как в русском клиенте (так будет в субтитрах), ja — как в японском (так скажет клон).
-# У способностей hero — чья, slot — номер (4 = ульта).
+# У способностей hero — чья, slot — номер (4 = ульта), voice: false — только в субтитры: свою речь клону
+# переводят с предметами, что прозвучали в реплике, а названия способностей часто обычные слова
+# («Пинок», «Полёт», «Комбо») — им в голосе не место. Весь список в подсказке голоса ломал
+# ловушки-вопросы (замер 05.11: «Ты готов? Начинаем.» стал ответом 3 из 8).
 
 items:
   Active Reload:
@@ -531,878 +534,1054 @@ abilities:
     ja: [サイフォンライフ]
     hero: Abrams
     slot: 1
+    voice: false
   Shoulder Charge:
     ru: [Плечом вперёд]
     ja: [ショルダーチャージ]
     hero: Abrams
     slot: 2
+    voice: false
   Infernal Resilience:
     ru: [Адская устойчивость]
     ja: [ヘル・レジリエンス]
     hero: Abrams
     slot: 3
+    voice: false
   Seismic Impact:
     ru: [Сейсмический удар]
     ja: [サイズミック・インパクト]
     hero: Abrams
     slot: 4
+    voice: false
   Disengaging Sigil:
     ru: [Высвобождающий сигил]
     ja: [退避の五芒星]
     hero: Apollo
     slot: 1
+    voice: false
   Riposte:
     ru: [Рипост]
     ja: [リポスト]
     hero: Apollo
     slot: 2
+    voice: false
   Flawless Advance:
     ru: [Безупречное наступление]
     ja: [フローレスアドバンス]
     hero: Apollo
     slot: 3
+    voice: false
   Itani Lo Sahn:
     ru: [Итани Ло Сан]
     ja: [イタニ・ロー・サーン]
     hero: Apollo
     slot: 4
+    voice: false
   Threadsap:
     ru: [Истощающая нить]
     ja: [スレッドサップ]
     hero: Baba
     slot: 1
+    voice: false
   Granny Long Legs:
     ru: [Длинноногая бабуся]
     ja: [おばあちゃんの長い脚]
     hero: Baba
     slot: 2
+    voice: false
   Baba's Brew:
     ru: [Бусин отвар]
     ja: [バーバの特製紅茶]
     hero: Baba
     slot: 3
+    voice: false
   Feed The Birds:
     ru: [Птичий корм]
     ja: [鳥の餌付け]
     hero: Baba
     slot: 4
+    voice: false
   Exploding Uppercut:
     ru: [Взрывной апперкот]
     ja: [ブラストアッパーカット]
     hero: Bebop
     slot: 1
+    voice: false
   Sticky Bomb:
     ru: [Бомба-липучка]
     ja: [スティッキーボム]
     hero: Bebop
     slot: 2
+    voice: false
   Grapple Arm:
     ru: [Рука-захват]
     ja: [グラップルアーム]
     hero: Bebop
     slot: 3
+    voice: false
   Hyper Beam:
     ru: [Гиперлуч]
     ja: [ハイパービーム]
     hero: Bebop
     slot: 4
+    voice: false
   Bashdown:
     ru: [Разгром]
     ja: [バッシュダウン]
     hero: Billy
     slot: 1
+    voice: false
   Rising Ram:
     ru: [Рогатый таран]
     ja: [ライジング・ラム]
     hero: Billy
     slot: 2
+    voice: false
   Blasted:
     ru: [В стельку]
     ja: [ブラスト]
     hero: Billy
     slot: 3
+    voice: false
   Chain Gang:
     ru: [Цепная банда]
     ja: [チェーンギャング]
     hero: Billy
     slot: 4
+    voice: false
   Gloom Bombs:
     ru: [Бомбы мрака]
     ja: [グルームボム]
     hero: Calico
     slot: 1
+    voice: false
   Leaping Slash:
     ru: [Рассекающий рывок]
     ja: [リーピングスラッシュ]
     hero: Calico
     slot: 2
+    voice: false
   Ava:
     ru: [Ава]
     ja: [アヴァ]
     hero: Calico
     slot: 3
+    voice: false
   Return to Shadows:
     ru: [Возвращение в тени]
     ja: [シャドウバースト]
     hero: Calico
     slot: 4
+    voice: false
   Light Eater:
     ru: [Дыхание светом]
     ja: [ライトイーター]
     hero: Celeste
     slot: 1
+    voice: false
   Dazzling Trick:
     ru: [Ослепительный трюк]
     ja: [ダズリングトリック]
     hero: Celeste
     slot: 2
+    voice: false
   Radiant Daggers:
     ru: [Лучезарные кинжалы]
     ja: [レディアントダガー]
     hero: Celeste
     slot: 3
+    voice: false
   Shining Wonder:
     ru: [Сияющее чудо]
     ja: [シャイニングワンダー]
     hero: Celeste
     slot: 4
+    voice: false
   Strix Salvo:
     ru: [Стригийский залп]
     ja: [ストリクス・サルヴォ]
     hero: Deadman Danny
     slot: 1
+    voice: false
   Chimera Mk1:
     ru: [Химера М1]
     ja: [キメラ・マークI]
     hero: Deadman Danny
     slot: 2
+    voice: false
   Jettison Fuel:
     ru: [Сброс топлива]
     ja: [燃料噴射]
     hero: Deadman Danny
     slot: 3
+    voice: false
   Close The Deal:
     ru: [Закрыть сделку]
     ja: [商談成立]
     hero: Deadman Danny
     slot: 4
+    voice: false
   Rend:
     ru: [Раздирание]
     ja: [クロー]
     hero: Drifter
     slot: 1
+    voice: false
   Stalker's Mark:
     ru: [Метка преследователя]
     ja: [追跡者の刻印]
     hero: Drifter
     slot: 2
+    voice: false
   Bloodscent:
     ru: [Запах крови]
     ja: [血への嗅覚]
     hero: Drifter
     slot: 3
+    voice: false
   Eternal Night:
     ru: [Вечная ночь]
     ja: [エターナルナイト]
     hero: Drifter
     slot: 4
+    voice: false
   Kinetic Pulse:
     ru: [Кинетический импульс]
     ja: [ストンプパルス]
     hero: Dynamo
     slot: 1
+    voice: false
   Quantum Entanglement:
     ru: [Квантовое запутывание]
     ja: [クアンタムブリンク]
     hero: Dynamo
     slot: 2
+    voice: false
   Rejuvenating Aurora:
     ru: [Восстановительное сияние]
     ja: [リジュビネ・オーロラ]
     hero: Dynamo
     slot: 3
+    voice: false
   Singularity:
     ru: [Сингулярность]
     ja: [シンギュラリティ]
     hero: Dynamo
     slot: 4
+    voice: false
   Jar of Dead:
     ru: [Банка мёртвых]
     ja: [死者の魔瓶]
     hero: Graves
     slot: 1
+    voice: false
   Grasping Hands:
     ru: [Хватка смерти]
     ja: [グラスプハンド]
     hero: Graves
     slot: 2
+    voice: false
   Essence Theft:
     ru: [Хищение эссенции]
     ja: [生気吸収]
     hero: Graves
     slot: 3
+    voice: false
   Borrowed Decree:
     ru: [Загробный договор]
     ja: [屍鬼累々]
     hero: Graves
     slot: 4
+    voice: false
   Charged Shot:
     ru: [Заряженный выстрел]
     ja: [チャージショット]
     hero: Grey Talon
     slot: 1
+    voice: false
   Rain of Arrows:
     ru: [Дождь из стрел]
     ja: [レインアロー]
     hero: Grey Talon
     slot: 2
+    voice: false
   Spirit Snare:
     ru: [Спиритическая ловушка]
     ja: [スピリットスネア]
     hero: Grey Talon
     slot: 3
+    voice: false
   Guided Owl:
     ru: [Управляемая сова]
     ja: [ガイドアウル]
     hero: Grey Talon
     slot: 4
+    voice: false
   Sleep Dagger:
     ru: [Усыпляющий кинжал]
     ja: [スリープダガー]
     hero: Haze
     slot: 1
+    voice: false
   Smoke Bomb:
     ru: [Дымовая шашка]
     ja: [スモークボム]
     hero: Haze
     slot: 2
+    voice: false
   Fixation:
     ru: [Пристальный взгляд]
     ja: [フィクセーション]
     hero: Haze
     slot: 3
+    voice: false
   Bullet Dance:
     ru: [Танец пуль]
     ja: [バレットダンス]
     hero: Haze
     slot: 4
+    voice: false
   Powder Keg:
     ru: [Пороховая бочка]
     ja: [パウダーケグ]
     hero: Holliday
     slot: 1
+    voice: false
   Bounce Pad:
     ru: [Трамплин]
     ja: [バウンスパッド]
     hero: Holliday
     slot: 2
+    voice: false
   Crackshot:
     ru: [Меткий глаз]
     ja: [クラックショット]
     hero: Holliday
     slot: 3
+    voice: false
   Spirit Lasso:
     ru: [Спиритическое лассо]
     ja: [スピリットラッソ]
     hero: Holliday
     slot: 4
+    voice: false
   Napalm:
     ru: [Напалм]
     ja: [ナパーム]
     hero: Infernus
     slot: 1
+    voice: false
   Flame Dash:
     ru: [Пламенный рывок]
     ja: [フレイムダッシュ]
     hero: Infernus
     slot: 2
+    voice: false
   Afterburn:
     ru: [Тление]
     ja: [アフターバーン]
     hero: Infernus
     slot: 3
+    voice: false
   Concussive Combustion:
     ru: [Сотрясающий взрыв]
     ja: [スタンバースト]
     hero: Infernus
     slot: 4
+    voice: false
   Entangling Thorns:
     ru: [Опутывающие терния]
     ja: [絡みつくイバラ]
     hero: Ivy
     slot: 1
+    voice: false
   Kudzu Connection:
     ru: [Кудзу-связь]
     ja: [イバラの絆]
     hero: Ivy
     slot: 2
+    voice: false
   Stone Form:
     ru: [Каменный облик]
     ja: [ストーンフォーム]
     hero: Ivy
     slot: 3
+    voice: false
   Air Drop:
     ru: [Поддержка с воздуха]
     ja: [エアドロップ]
     hero: Ivy
     slot: 4
+    voice: false
   Frost Grenade:
     ru: [Леденящая граната]
     ja: [フロストグレネード]
     hero: Kelvin
     slot: 1
+    voice: false
   Ice Path:
     ru: [Ледяная дорожка]
     ja: [アイスパス]
     hero: Kelvin
     slot: 2
+    voice: false
   Arctic Beam:
     ru: [Арктический луч]
     ja: [アークティックビーム]
     hero: Kelvin
     slot: 3
+    voice: false
   Frozen Shelter:
     ru: [Ледяное укрытие]
     ja: [フローズンシェルター]
     hero: Kelvin
     slot: 4
+    voice: false
   Essence Bomb:
     ru: [Бомба квинтэссенции]
     ja: [エッセンスボム]
     hero: Lady Geist
     slot: 1
+    voice: false
   Life Drain:
     ru: [Высасывание жизни]
     ja: [ライフドレイン]
     hero: Lady Geist
     slot: 2
+    voice: false
   Malice:
     ru: [Порча]
     ja: [マリス]
     hero: Lady Geist
     slot: 3
+    voice: false
   Soul Exchange:
     ru: [Обмен душами]
     ja: [ソウルエクスチェンジ]
     hero: Lady Geist
     slot: 4
+    voice: false
   Ground Strike:
     ru: [Удар по земле]
     ja: [グラウンドストライク]
     hero: Lash
     slot: 1
+    voice: false
   Grapple:
     ru: [Сцепка]
     ja: [グラップル]
     hero: Lash
     slot: 2
+    voice: false
   Flog:
     ru: [Порка]
     ja: [ウィップ]
     hero: Lash
     slot: 3
+    voice: false
   Death Slam:
     ru: [Смертельный бросок]
     ja: [デススラム]
     hero: Lash
     slot: 4
+    voice: false
   Mini Turret:
     ru: [Мини-турель]
     ja: [ミニタレット]
     hero: McGinnis
     slot: 1
+    voice: false
   Medicinal Specter:
     ru: [Лечебный призрак]
     ja: [スペクターメディック]
     hero: McGinnis
     slot: 2
+    voice: false
   Spectral Wall:
     ru: [Призрачная стена]
     ja: [スペクトラル・ウォール]
     hero: McGinnis
     slot: 3
+    voice: false
   Heavy Barrage:
     ru: [Тяжёлый обстрел]
     ja: [ヘビーバラージ]
     hero: McGinnis
     slot: 4
+    voice: false
   Rake:
     ru: [Загребание]
     ja: [レーキ]
     hero: Mina
     slot: 1
+    voice: false
   Sanguine Retreat:
     ru: [Багровое отступление]
     ja: [サングインブリンク]
     hero: Mina
     slot: 2
+    voice: false
   Love Bites:
     ru: [Любовные укусы]
     ja: [ラヴファング]
     hero: Mina
     slot: 3
+    voice: false
   Nox Nostra:
     ru: [Владыка ночи]
     ja: [ノックス・ノストラ]
     hero: Mina
     slot: 4
+    voice: false
   Fire Scarabs:
     ru: [Огненные скарабеи]
     ja: [ファイアスカラベ]
     hero: Mirage
     slot: 1
+    voice: false
   Dust Devil:
     ru: [Пылевой дьявол]
     ja: [ダストデビル]
     hero: Mirage
     slot: 2
+    voice: false
   Djinn's Mark:
     ru: [Метка джинна]
     ja: [ジンの刻印]
     hero: Mirage
     slot: 3
+    voice: false
   Traveler:
     ru: [Путник]
     ja: [トラベラー]
     hero: Mirage
     slot: 4
+    voice: false
   Scorn:
     ru: [Презрение]
     ja: [スコーン]
     hero: Mo & Krill
     slot: 1
+    voice: false
   Burrow:
     ru: [Зарывание]
     ja: [穴掘り]
     hero: Mo & Krill
     slot: 2
+    voice: false
   Sand Blast:
     ru: [Песочная волна]
     ja: [サンドブラスト]
     hero: Mo & Krill
     slot: 3
+    voice: false
   Combo:
     ru: [Комбо]
     ja: [袋叩き]
     hero: Mo & Krill
     slot: 4
+    voice: false
   Leech Therapy:
     ru: [Гирудотерапия]
     ja: [ヒル治療]
     hero: Nurse Harrow
     slot: 1
+    voice: false
   Wretched Vapors:
     ru: [Гнусные пары]
     ja: [カースドヴェイパー]
     hero: Nurse Harrow
     slot: 2
+    voice: false
   Healing Needles:
     ru: [Лечебные иглы]
     ja: [ヒーリングニードル]
     hero: Nurse Harrow
     slot: 3
+    voice: false
   Lurking Terrors:
     ru: [Затаённые ужасы]
     ja: [クリーピングテラー]
     hero: Nurse Harrow
     slot: 4
+    voice: false
   Bookwyrm:
     ru: [Книжный змей]
     ja: [ブックドラゴン]
     hero: Paige
     slot: 1
+    voice: false
   Plot Armor:
     ru: [Сюжетная броня]
     ja: [プロットアーマー]
     hero: Paige
     slot: 2
+    voice: false
   Captivating Read:
     ru: [Пленяющее чтиво]
     ja: [チャーミングリード]
     hero: Paige
     slot: 3
+    voice: false
   Rallying Charge:
     ru: [Единящее наступление]
     ja: [ファントムチャージ]
     hero: Paige
     slot: 4
+    voice: false
   Pulse Grenade:
     ru: [Пульсирующая граната]
     ja: [パルスグレネード]
     hero: Paradox
     slot: 1
+    voice: false
   Time Wall:
     ru: [Стена времени]
     ja: [タイムウォール]
     hero: Paradox
     slot: 2
+    voice: false
   Kinetic Carbine:
     ru: [Кинетический карабин]
     ja: [キネティックカービン]
     hero: Paradox
     slot: 3
+    voice: false
   Paradoxical Swap:
     ru: [Парадоксальная перестановка]
     ja: [パラドックススワップ]
     hero: Paradox
     slot: 4
+    voice: false
   Barrage:
     ru: [Шквал]
     ja: [バラージ]
     hero: Pocket
     slot: 1
+    voice: false
   Flying Cloak:
     ru: [Летающий плащ]
     ja: [フライングクローク]
     hero: Pocket
     slot: 2
+    voice: false
   Enchanter's Satchel:
     ru: [Чемодан заклинателя]
     ja: [マジシャンズバッグ]
     hero: Pocket
     slot: 3
+    voice: false
   Affliction:
     ru: [Недуг]
     ja: [アフリクション]
     hero: Pocket
     slot: 4
+    voice: false
   Scrap Grenade:
     ru: [Хлам-граната]
     ja: [スクラップグレネード]
     hero: Rat King
     slot: 1
+    voice: false
   Rat Swarm:
     ru: [Крысиная стая]
     ja: [ラットスウォーム]
     hero: Rat King
     slot: 2
+    voice: false
   Royal Pestments:
     ru: [Крысолевская мантия]
     ja: [ジャンクアーマー]
     hero: Rat King
     slot: 3
+    voice: false
   Rule, Ratannia!:
     ru: ['Правь, Крысания!']
     ja: [ラッタニアの王命]
     hero: Rat King
     slot: 4
+    voice: false
   Pillow Toss:
     ru: [Бой подушками]
     ja: [まくらなげ]
     hero: Rem
     slot: 1
+    voice: false
   Tag Along:
     ru: [Приятная компания]
     ja: [おひるね]
     hero: Rem
     slot: 2
+    voice: false
   Lil Helpers:
     ru: [Маленькие помощники]
     ja: [おてつだい]
     hero: Rem
     slot: 3
+    voice: false
   Naptime:
     ru: [Тихий час]
     ja: [おやすみのじかん]
     hero: Rem
     slot: 4
+    voice: false
   Lightning Ball:
     ru: [Шаровая молния]
     ja: [ライトニングボール]
     hero: Seven
     slot: 1
+    voice: false
   Static Charge:
     ru: [Статический заряд]
     ja: [スタティックチャージ]
     hero: Seven
     slot: 2
+    voice: false
   Power Surge:
     ru: [Скачок напряжения]
     ja: [パワーサージ]
     hero: Seven
     slot: 3
+    voice: false
   Storm Cloud:
     ru: [Грозовое облако]
     ja: [ストームクラウド]
     hero: Seven
     slot: 4
+    voice: false
   Serrated Knives:
     ru: [Зазубренные ножи]
     ja: [セレイテッド・ナイフ]
     hero: Shiv
     slot: 1
+    voice: false
   Slice and Dice:
     ru: [Режущий рывок]
     ja: [スライス＆ダイス]
     hero: Shiv
     slot: 2
+    voice: false
   Bloodletting:
     ru: [Кровопускание]
     ja: [ブラッドレッティング]
     hero: Shiv
     slot: 3
+    voice: false
   Killing Blow:
     ru: [Добивающий удар]
     ja: [キリングブロー]
     hero: Shiv
     slot: 4
+    voice: false
   Slam Fire:
     ru: [Скоростной огонь]
     ja: [スラムファイア]
     hero: Silver
     slot: 1
+    voice: false
   Boot Kick:
     ru: [Пинок]
     ja: [ブーツキック]
     hero: Silver
     slot: 2
+    voice: false
   Entangling Bola:
     ru: [Опутывающая бола]
     ja: [バインドボーラ]
     hero: Silver
     slot: 3
+    voice: false
   Lycan Curse:
     ru: [Ликантропия]
     ja: [人狼の呪い]
     hero: Silver
     slot: 4
+    voice: false
   Vexing Bolt:
     ru: [Досаждающий заряд]
     ja: [ヴェックスボルト]
     hero: Sinclair
     slot: 1
+    voice: false
   Spectral Assistant:
     ru: [Призрачный помощник]
     ja: [スペクターアシスタント]
     hero: Sinclair
     slot: 2
+    voice: false
   Rabbit Hex:
     ru: [Кроличий сглаз]
     ja: [ラビットヘックス]
     hero: Sinclair
     slot: 3
+    voice: false
   Audience Participation:
     ru: [Участие аудитории]
     ja: [イミテーションマジック]
     hero: Sinclair
     slot: 4
+    voice: false
   Setup Bishop:
     ru: [Поставить слона]
     ja: [セットアップ・ビショップ]
     hero: Solomon
     slot: 1
+    voice: false
   Kingside Knight:
     ru: [Королевский конь]
     ja: [キングサイド・ナイト]
     hero: Solomon
     slot: 2
+    voice: false
   Rook Battery:
     ru: [Ладейная батарея]
     ja: [ルーク・バッテリー]
     hero: Solomon
     slot: 3
+    voice: false
   Develop Queen:
     ru: [Развить ферзя]
     ja: [デベロップ・クイーン]
     hero: Solomon
     slot: 4
+    voice: false
   Call Bell:
     ru: [Звонок для вызова]
     ja: [コールベル]
     hero: The Doorman
     slot: 1
+    voice: false
   Doorway:
     ru: [Дверной портал]
     ja: [ドアウェイ]
     hero: The Doorman
     slot: 2
+    voice: false
   Luggage Cart:
     ru: [Багажная тележка]
     ja: [キャリーカート]
     hero: The Doorman
     slot: 3
+    voice: false
   Hotel Guest:
     ru: [Постоялец отеля]
     ja: [ホテルゲスト]
     hero: The Doorman
     slot: 4
+    voice: false
   Consecrating Grenade:
     ru: [Освящающая граната]
     ja: [聖別手榴弾]
     hero: Venator
     slot: 1
+    voice: false
   Gutshot:
     ru: [Разрывной выстрел]
     ja: [ガットショット]
     hero: Venator
     slot: 2
+    voice: false
   Hex-Lined Snap Trap:
     ru: [Заколдованный капкан]
     ja: [魔呪の狩猟罠]
     hero: Venator
     slot: 3
+    voice: false
   Ira Domini:
     ru: [Гнев Божий]
     ja: [イーラ・ドミニ]
     hero: Venator
     slot: 4
+    voice: false
   Pain Battery:
     ru: [Батарея боли]
     ja: [ペインバッテリー]
     hero: Victor
     slot: 1
+    voice: false
   Jumpstart:
     ru: [Прикуривание]
     ja: [ジャンプスタート]
     hero: Victor
     slot: 2
+    voice: false
   Aura of Suffering:
     ru: [Аура страдания]
     ja: [苦悶のオーラ]
     hero: Victor
     slot: 3
+    voice: false
   Shocking Reanimation:
     ru: [Шоковая реанимация]
     ja: [ショックリバイブ]
     hero: Victor
     slot: 4
+    voice: false
   Stake:
     ru: [Кол]
     ja: [テザーステイク]
     hero: Vindicta
     slot: 1
+    voice: false
   Flight:
     ru: [Полёт]
     ja: [フライト]
     hero: Vindicta
     slot: 2
+    voice: false
   Crow Familiar:
     ru: [Ворон-фамильяр]
     ja: [クロウ・ファミリア]
     hero: Vindicta
     slot: 3
+    voice: false
   Assassinate:
     ru: [Контрольный выстрел]
     ja: [アサシネイト]
     hero: Vindicta
     slot: 4
+    voice: false
   Living Ink:
     ru: [Живая тушь]
     ja: [リビングインク]
     hero: Violet
     slot: 1
+    voice: false
   Flow State:
     ru: [В потоке]
     ja: [一意専心]
     hero: Violet
     slot: 2
+    voice: false
   Still Life:
     ru: [Портрет с натуры]
     ja: [スティルライフ]
     hero: Violet
     slot: 3
+    voice: false
   Abstract Landscape:
     ru: [Абстрактный пейзаж]
     ja: [アブストラクト・ランドスケープ]
     hero: Violet
     slot: 4
+    voice: false
   Splatter:
     ru: [Брызги]
     ja: [スプラッター]
     hero: Viscous
     slot: 1
+    voice: false
   The Cube:
     ru: [Куб]
     ja: [ザ・キューブ]
     hero: Viscous
     slot: 2
+    voice: false
   Puddle Punch:
     ru: [Удар из лужи]
     ja: [パドルパンチ]
     hero: Viscous
     slot: 3
+    voice: false
   Goo Ball:
     ru: [Шар из слизи]
     ja: [スライムボール]
     hero: Viscous
     slot: 4
+    voice: false
   Screwjab Dagger:
     ru: [Вертящийся кинжал]
     ja: [スクリュージャブダガー]
     hero: Vyper
     slot: 1
+    voice: false
   Lethal Venom:
     ru: [Смертельный яд]
     ja: [リーサルポイズン]
     hero: Vyper
     slot: 2
+    voice: false
   Slither:
     ru: [Ползание]
     ja: [スリザー]
     hero: Vyper
     slot: 3
+    voice: false
   Petrifying Bola:
     ru: [Бола окаменения]
     ja: [ペトリファイボーラ]
     hero: Vyper
     slot: 4
+    voice: false
   Alchemical Flask:
     ru: [Алхимическая колба]
     ja: [アルケミカルフラスコ]
     hero: Warden
     slot: 1
+    voice: false
   Willpower:
     ru: [Сила воли]
     ja: [ウィルパワー]
     hero: Warden
     slot: 2
+    voice: false
   Binding Word:
     ru: [Сковывающее слово]
     ja: [バインディングワード]
     hero: Warden
     slot: 3
+    voice: false
   Last Stand:
     ru: [Последний бой]
     ja: [ラストスタンド]
     hero: Warden
     slot: 4
+    voice: false
   Card Trick:
     ru: [Карточный трюк]
     ja: [カードトリック]
     hero: Wraith
     slot: 1
+    voice: false
   Project Mind:
     ru: [Проекция разума]
     ja: [プロジェクトマインド]
     hero: Wraith
     slot: 2
+    voice: false
   Full Auto:
     ru: [Сверхбыстрая стрельба]
     ja: [フルオート]
     hero: Wraith
     slot: 3
+    voice: false
   Telekinesis:
     ru: [Телекинез]
     ja: [テレキネシス]
     hero: Wraith
     slot: 4
+    voice: false
   Power Slash:
     ru: [Мощное рассечение]
     ja: [パワースラッシュ]
     hero: Yamato
     slot: 1
+    voice: false
   Flying Slash:
     ru: [Рассечение в полёте]
     ja: [フライングスラッシュ]
     hero: Yamato
     slot: 2
+    voice: false
   Crimson Slash:
     ru: [Багровое рассечение]
     ja: [クリムゾンスラッシュ]
     hero: Yamato
     slot: 3
+    voice: false
   Shadow Transformation:
     ru: [Превращение в тень]
     ja: [トランスシャドウ]
     hero: Yamato
     slot: 4
+    voice: false

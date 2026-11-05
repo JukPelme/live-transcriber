@@ -87,8 +87,10 @@ def check_select() -> int:
             "Bullet Dance"}
     bad += ok(set(ab) == want,
               f"способности: по 4 у играбельных героев, без отключённого, манекена и урны ({sorted(ab)})")
-    bad += ok(ab.get("Bullet Dance") == {"ru": ["Танец пуль"], "ja": ["バレットダンス"], "hero": "Haze", "slot": 4},
-              f"способность: названия, чья и какой номер (4 — ульта) ({ab.get('Bullet Dance')})")
+    bad += ok(ab.get("Bullet Dance") == {"ru": ["Танец пуль"], "ja": ["バレットダンス"], "hero": "Haze", "slot": 4,
+                                         "voice": False},
+              f"способность: названия, чья, номер (4 — ульта), только в субтитры ({ab.get('Bullet Dance')})")
+    bad += ok(all("voice" not in v for v in it.values()), "предметы — и в субтитры, и в голос")
     bad += ok("Siphon Life" not in ab and it.get("Siphon Life", {}).get("ru") == ["Вампиризм"],
               "одно английское имя у предмета и способности — запись одна, первым предмет")
     return bad
@@ -107,8 +109,9 @@ def check_render() -> int:
     g = build_glossary(heroes(), items())
     text = render_yaml(g, client_version=6842)
     bad += ok(yaml.safe_load(text) == g, "файл читается обратно в то же самое")
-    bad += ok("update_deadlock_glossary.py" in text and "6842" in text and "руками не правь" in text,
-              "в шапке: чем пересобрать, версия клиента и что руками не править")
+    bad += ok("update_deadlock_glossary.py" in text and "6842" in text and "руками не правь" in text
+              and "voice: false" in text,
+              "в шапке: чем пересобрать, версия клиента, что руками не править и почему способности без голоса")
     bad += ok(render_yaml(g, client_version=6842) == text, "сборка повторяемая: тот же вход — тот же файл")
     bad += ok("ru: [Увеличенный магазин]" in text, "запись в одну строку на язык, как в ручном словаре")
     return bad

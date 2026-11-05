@@ -193,7 +193,7 @@ class LLMTranslator:
         return h
 
     # ------------------------------------------------------------ translate
-    def translate(self, text: str, commit: bool = True, context: str = "") -> str:
+    def translate(self, text: str, commit: bool = True, context: str = "", extra_system: str = "") -> str:
         """Перевод с контекстом прошлых реплик.
 
         commit=False — перевести, но в контекст не записывать. Так считается черновик фразы,
@@ -202,6 +202,8 @@ class LLMTranslator:
         context — последние реплики другой стороны разговора (discord_bot, общий контекст):
         идут блоком <context> только в этот запрос, в историю пишется сама реплика. Повтор
         короткой реплики из кэша отдаётся как раньше, без запроса.
+        extra_system — добавка в конец подсказки только этого запроса (названия предметов, что прозвучали
+        в реплике): начало подсказки у всех запросов одинаковое.
         """
         text = text.strip()
         if not text:
@@ -218,7 +220,7 @@ class LLMTranslator:
                         self._history.append((text, hit))
             if hit is not None:
                 return hit
-        messages = [{"role": "system", "content": self._system}]
+        messages = [{"role": "system", "content": self._system + extra_system}]
         with self._lock:
             hist = list(self._history)
         for src, tgt in hist:

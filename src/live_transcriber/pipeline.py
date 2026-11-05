@@ -194,7 +194,7 @@ class Pipeline:
                 try:
                     game = load_game_terms(cfg.translation.game)
                     game_ja_ru = game.ja_ru()
-                    self._print_status(f"Словарь игры: {game.name}, {len(game.entries)} названий")
+                    self._print_status(f"Словарь игры: {game.describe()}")
                 except Exception as e:  # noqa: BLE001
                     self._print_status(f"словарь игры не загрузился ({e}) — перевожу без него")
             self._translator = LLMTranslator(

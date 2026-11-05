@@ -96,8 +96,26 @@ def check_minimal_rejected() -> int:
               "минимум тоже отвергнут: третий запрос без полей рассуждений, перевод есть")
 
 
+def check_extra_system() -> int:
+    """extra_system — добавка к подсказке только этого запроса (названия предметов из реплики, discord_bot):
+    в конец, чтобы начало подсказки совпадало у всех запросов, и следующий запрос её не видит."""
+    s = Server(("ok", "テスラバレット持ってる"), ("ok", "準備できた？"))
+    real = lt.urllib.request.urlopen
+    lt.urllib.request.urlopen = s.urlopen
+    try:
+        tr = lt.LLMTranslator(base_url=OR, model="m", api_key="test", src_lang="ru", tgt_lang="ja",
+                              system_prompt="БАЗА")
+        tr.cache_max_chars = 0
+        tr.translate("У меня тесла-пули", extra_system="\nПРЕДМЕТЫ")
+        tr.translate("Ты готов?")
+    finally:
+        lt.urllib.request.urlopen = real
+    sys0 = [b["messages"][0]["content"] for b in s.bodies]
+    return ok(sys0 == ["БАЗА\nПРЕДМЕТЫ", "БАЗА"], f"добавка — в конец подсказки и только в свой запрос ({sys0})")
+
+
 def main() -> int:
-    bad = check_unrelated_400() + check_reasoning_mandatory() + check_minimal_rejected()
+    bad = check_unrelated_400() + check_reasoning_mandatory() + check_minimal_rejected() + check_extra_system()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 

@@ -138,6 +138,13 @@ TO_JA_GAME = """Названия из игры — так их говорят я
 и названия в ней бывают искажены («Абрамс» может прийти как «Абрам»): узнавай по звучанию и говори так: {terms}
 Слово, похожее на название, но обычное по смыслу («нет патронов» = 弾がない, «поставил мину» = 地雷), переводи как обычное.
 """
+# Предметы из данных игры (GameTerms.voice_terms) — только те, что прозвучали в реплике, и в конец подсказки
+# этого запроса. Весь список (173 предмета) в подсказке голоса разбавлял правила: «Ты готов? Начинаем.»
+# становился ответом 3 из 8, одни предметы — 2 из 12 (замер 05.11). Обычная фраза идёт как раньше
+TO_JA_ITEMS = """
+Предметы игры из этой реплики — в японском клиенте они называются так: {terms}
+Если слово здесь обычное по смыслу, а не предмет («я в ярости»), переводи его как обычное.
+"""
 
 
 def _provider_note(tr) -> str:
@@ -286,6 +293,8 @@ class VoiceTranslator:
         # Детектор конца фразы — один на процесс, общий для всех участников (ONNX-сессия потокобезопасна
         # на чтение, а держать по копии на человека незачем)
         self._turn = None
+        # Словарь игры (_translation_terms): предметы из данных игры перевод своей речи берёт по реплике
+        self._game = None
         self._warned_no_tr = False      # «перевода нет» говорим один раз, а не на каждой реплике
         self._warned_slow = False       # то же про медленный перевод
         self._warned_quiet = False      # и про тихий микрофон
@@ -460,6 +469,8 @@ class VoiceTranslator:
         подмен ja→ru. Имена берутся из translation.terms (окно, поле «Имена и термины») и, как
         раньше, из transcription.initial_prompt. В распознавание отсюда ничего не уходит.
         Словарь не загрузился — говорим причину и переводим без него, а не падаем.
+        Сам словарь остаётся в self._game: предметы из данных игры перевод своей речи берёт по
+        реплике (_translate), а не все сразу.
         """
         from .game_terms import load_game_terms, parse_names, ru_ja_names
         cfg = self.cfg
@@ -472,9 +483,10 @@ class VoiceTranslator:
         if getattr(t, "game", ""):
             try:
                 game = load_game_terms(t.game)
-                self._on_status(f"Словарь игры: {game.name}, {len(game.entries)} названий — подсказка переводу в обе стороны")
+                self._on_status(f"Словарь игры: {game.describe()} — подсказка переводу в обе стороны")
             except Exception as e:  # noqa: BLE001
                 self._on_status(f"словарь игры не загрузился ({e}) — перевожу без него")
+        self._game = game
         terms_ru_ja = to_ja_terms(game.ru_ja() if game else "", ru_ja_names(glossary, names))
         return names_ja_ru, (game.ja_ru() if game else ""), terms_ru_ja, glossary
 
@@ -1007,7 +1019,12 @@ class VoiceTranslator:
     def _translate(self, tr, text: str, mine: bool, **kw) -> tuple[str, int]:
         """Перевод с общим контекстом разговора: моя фраза (mine) — со словами собеседников перед
         ней, фраза собеседника — с моими. Без контекста вызов тот же, что и раньше.
+        Моя фраза с предметом игры — ещё и с его японским названием (TO_JA_ITEMS), только в этот запрос.
         Возвращает перевод и число строк контекста (для итогов сессии)."""
+        game = getattr(self, "_game", None)
+        items = game.voice_terms(text) if mine and game is not None else ""
+        if items:
+            kw["extra_system"] = TO_JA_ITEMS.format(terms=items)
         ctx, n = self._context(of_mine=not mine)
         out = tr.translate(text, context=ctx, **kw) if ctx else tr.translate(text, **kw)
         return out, n

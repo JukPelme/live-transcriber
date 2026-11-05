@@ -83,8 +83,18 @@ def check_dictionary(gt) -> int:
               "ja→ru: «ラットキング = Рэт Кинг», «リフト/不安定な裂け目 = рифт»")
     bad += ok("Рэт Кинг/Крысиный король = ラットキング" in ru_ja and "ульта = ウルト" in ru_ja,
               "ru→ja: «Рэт Кинг/Крысиный король = ラットキング», «ульта = ウルト»")
-    bad += ok(len(ja_ru) < 1500 and len(ru_ja) < 1500,
-              f"подсказка компактная: ja→ru {len(ja_ru)}, ru→ja {len(ru_ja)} символов (замер: на задержку не влияет)")
+    hand = gt.load_game_terms("deadlock", game_data=False)
+    bad += ok(len(hand.ja_ru()) < 1700 and len(hand.ru_ja()) < 1700,
+              f"ручной словарь компактный: ja→ru {len(hand.ja_ru())}, ru→ja {len(hand.ru_ja())} символов")
+    # С данными игры (bench_game_terms.py, 05.11, flash-lite): субтитрам — весь список, медиана перевода +0.08 с.
+    # В подсказке голоса весь список ломал ловушки-вопросы («Ты готов? Начинаем.» → ответ 3 из 8), даже одни
+    # предметы — 2 из 12. Поэтому голосу — только ручной словарь, а предметы — те, что прозвучали (voice_terms)
+    bad += ok(len(ja_ru) < 13000 and len(ru_ja) < 1700,
+              f"с данными игры: субтитры {len(ja_ru)}, голос {len(ru_ja)} символов (голос — только ручной словарь)")
+    # Сокращения, которые flash-lite сама не узнала: со всем списком «カース» уходило в «Кару» (Scourge)
+    bad += ok("呪いの遺物/カース = Проклятая реликвия" in ja_ru and "基礎拡張マガジン/拡マガ = Увеличенный магазин" in ja_ru
+              and "Проклятая реликвия = 呪いの遺物" in ru_ja,
+              "сокращения японцев (カース, 拡マガ) — в ручном словаре, клону — официальное название")
 
     bad += ok(gt.load_game_terms("") is None, "пустая игра — без словаря")
     try:
@@ -103,6 +113,59 @@ def check_dictionary(gt) -> int:
               "BOMBANANA ja→ru: три роли со всеми написаниями (岩ザル — так whisper слышит 言わざる)")
     bad += ok("Немая/Немая обезьяна = 言わ猿" in ru_ja and "руководство/инструкция/мануал = 爆弾解除マニュアル" in ru_ja,
               "BOMBANANA ru→ja: роли и руководство — как в японской версии")
+    return bad
+
+
+def check_game_data(gt) -> int:
+    """glossaries/game_data/<игра>.yaml (update_deadlock_glossary.py) идёт после ручного словаря: ручное
+    первым, повторы написаний оттуда отбрасываются, запись без русского или японского — целиком."""
+    import tempfile
+    bad = 0
+    base = Path(tempfile.mkdtemp())
+    (base / "glossaries" / "game_data").mkdir(parents=True)
+    (base / "glossaries" / "x.yaml").write_text(
+        "heroes:\n  Alpha: {ru: [Альфа], ja: [アルファ]}\nterms:\n  Test: {ru: [тест], ja: [テスト]}\n", encoding="utf-8")
+    (base / "glossaries" / "game_data" / "x.yaml").write_text(
+        "items:\n"
+        "  Item: {ru: [Предмет], ja: [アイテム]}\n"
+        "  Same Ru: {ru: [Тест], ja: [テスト2]}\n"           # русское уже есть (без учёта регистра)
+        "  Same Ja: {ru: [Новый], ja: [テスト]}\n"            # японское уже есть
+        "abilities:\n"
+        "  Strike: {ru: [Удар], ja: [アルファ, ストライク], hero: Alpha, slot: 4, voice: false}\n", encoding="utf-8")
+    t = gt.load_game_terms("x", base_dir=base)
+    names = [en for en, _, _ in t.entries]
+    bad += ok(names == ["Alpha", "Test", "Item", "Strike"],
+              f"ручное первым, повторы из данных игры отброшены ({names})")
+    bad += ok("アイテム = Предмет" in t.ja_ru() and "ストライク = Удар" in t.ja_ru() and "アルファ/" not in t.ja_ru(),
+              f"занятое написание убрано из записи, остальное осталось: «{t.ja_ru()}»")
+    bad += ok(getattr(t, "from_game_data", None) == 2, f"сколько записей из данных игры: {getattr(t, 'from_game_data', None)}")
+    bad += ok(t.ru_ja() == "Альфа = アルファ; тест = テスト",
+              f"подсказка голоса — только ручной словарь: «{t.ru_ja()}»")
+    said = [t.voice_terms("купи Предмет быстрее"), t.voice_terms("купи предметы"), t.voice_terms("бей удар"),
+            t.voice_terms("ничего такого"), t.voice_terms("тест альфа")]
+    bad += ok(said == ["Предмет = アイテム", "Предмет = アイテム", "", "", ""],
+              f"голосу — названия из данных игры, что есть в реплике (падеж не важен), без voice: false и ручных: {said}")
+    bad += ok(set(gt.list_games(base)) == {"x", "bombanana", "deadlock"},
+              f"папка game_data — не отдельная игра в списке: {gt.list_games(base)}")
+    only = gt.load_game_terms("x", base_dir=base, game_data=False)
+    bad += ok([en for en, _, _ in only.entries] == ["Alpha", "Test"], "game_data=False — только ручной словарь")
+
+    d = gt.load_game_terms("deadlock")
+    bad += ok("テスラバレット = Тесла-пули" in d.ja_ru() and d.voice_terms("У меня уже тесла-пули") == "Тесла-пули = テスラバレット",
+              "Deadlock: предмет по-русски как в русском клиенте, клону — как в японском")
+    forms = [d.voice_terms("Возьми беговые ботинки, чтобы убегать"), d.voice_terms("Нет беговых ботинок"),
+             d.voice_terms("Он с глушителем")]
+    bad += ok(forms == ["Беговые ботинки = スプリントブーツ", "Беговые ботинки = スプリントブーツ", "Глушитель = サイレンサー"],
+              f"падежи не мешают: «беговых ботинок», «с глушителем» ({forms})")
+    bad += ok(d.voice_terms("Нужен обряд") == "" and "Обряд лечения" in d.voice_terms("Мне нужен обряд лечения"),
+              "название из двух слов — только когда прозвучали оба («обряд» один — не предмет)")
+    bad += ok(d.voice_terms("Ты готов? Начинаем.") == "" and d.voice_terms("Ты меня слышишь?") == "",
+              "обычная фраза — к подсказке голоса ничего не добавляется (поэтому ловушки как раньше)")
+    bad += ok("ヘイズ = Хейз" in d.ja_ru() and "Пелена" not in d.ru_ja() and d.from_game_data > 300,
+              f"герои — по-прежнему из ручного словаря, из данных игры {d.from_game_data} записей")
+    bad += ok("バレットダンス = Танец пуль" in d.ja_ru() and "Танец пуль" not in d.ru_ja()
+              and d.voice_terms("осторожно, танец пуль") == "",
+              "способности — в субтитрах, в голосе их нет")
     return bad
 
 
@@ -167,6 +230,28 @@ def check_wiring(bot) -> int:
               "пары из окна дописаны к словарю подмен ja→ru")
     bad += ok(cfg.transcription.initial_prompt == prompt_before, "подсказка whisper не тронута")
     bad += ok(any("Словарь игры: deadlock" in str(m) for m in said), "в лог: какой словарь подключён")
+    bad += ok(any("из данных игры" in str(m) and "только в субтитры" in str(m) for m in said),
+              f"в лог: сколько названий из данных игры и сколько только в субтитры ({[m for m in said if 'Словарь' in str(m)]})")
+
+    # Предметы из данных игры — только в запрос, где они прозвучали; обычная фраза и субтитры — без добавки
+    class Tr:
+        def __init__(self):
+            self.calls = []
+
+        def translate(self, text, **kw):
+            self.calls.append(kw)
+            return "ok"
+
+    tr = Tr()
+    vt._context = lambda of_mine: ("", 0)
+    vt._translate(tr, "У меня уже тесла-пули", mine=True)
+    vt._translate(tr, "Ты готов? Начинаем.", mine=True)
+    vt._translate(tr, "у него тесла-пули", mine=False)        # субтитры: добавки нет, что бы ни пришло
+    extra = tr.calls[0].get("extra_system", "")
+    bad += ok("Тесла-пули = テスラバレット" in extra and bot.TO_JA_ITEMS.split("{")[0].strip() in extra,
+              f"твоя реплика с предметом: в подсказку добавлено его японское название ({extra.strip()!r})")
+    bad += ok("extra_system" not in tr.calls[1] and "extra_system" not in tr.calls[2],
+              "обычная фраза и субтитры собеседника — запрос как раньше, без добавки")
 
     cfg.translation.game = "no-such-game"
     said.clear()
@@ -199,7 +284,8 @@ def check_window() -> int:
 
 def main() -> int:
     bot, gt, lt = load()
-    bad = check_dictionary(gt) + check_names(gt) + check_prompts(bot, lt) + check_wiring(bot) + check_window()
+    bad = (check_dictionary(gt) + check_game_data(gt) + check_names(gt) + check_prompts(bot, lt) + check_wiring(bot)
+           + check_window())
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 
