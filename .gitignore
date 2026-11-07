@@ -16,7 +16,7 @@ config-my*.yaml
 # Рабочий мусор запусков (у каждого свой, в репо не нужен)
 app_settings.json
 discord_app_settings.json
-overlay_state.json
+overlay_state*.json
 models/
 *.log
 before-faster.txt

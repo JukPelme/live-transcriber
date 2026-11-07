@@ -38,7 +38,7 @@ class SubtitleOverlay:
                  position: str = "bottom", margin_px: int = 80,
                  width_ratio: float = 0.8, state_file: str | None = STATE_FILE,
                  badge_text: str = "субтитры", badge_color: str = "#c8ff4d",
-                 master=None):
+                 master=None, stack: int = 0):
         """
         master — окно tkinter приложения. Если задано, оверлей создаётся как Toplevel
         в GUI-потоке приложения (один Tk на процесс). Если None — свой Tk в своём потоке
@@ -58,6 +58,8 @@ class SubtitleOverlay:
         self.badge_color = badge_color
         self.width_ratio = width_ratio
         self.state_path = Path(state_file) if state_file else None
+        # Пока место не запомнено — поднять на столько высот окна: два переводчика сразу не встают друг на друга
+        self.stack = max(0, int(stack or 0))
 
         # Геометрия (заполняется в _run, может быть перекрыта сохранённым состоянием)
         self._x: Optional[int] = None
@@ -82,6 +84,14 @@ class SubtitleOverlay:
         self.on_visibility = None
         self.last_error = ""
         self._dpi_scale = 1.0
+
+    @classmethod
+    def from_config(cls, ov, master=None) -> "SubtitleOverlay":
+        """Оверлей по секции overlay конфига — одинаково в окне стрима, окне Discord и в консоли."""
+        return cls(lines=ov.lines, font_size=ov.font_size, font=ov.font, show_original=ov.show_original,
+                   fade_s=ov.fade_s, position=ov.position, margin_px=ov.margin_px, width_ratio=ov.width_ratio,
+                   state_file=ov.state_file or None, badge_text=ov.badge_text, badge_color=ov.badge_color,
+                   master=master, stack=ov.stack)
 
     # --------------------------------------------------------------- public
     def start(self) -> None:
@@ -273,7 +283,8 @@ class SubtitleOverlay:
         sw, sh = self._screen
         h = self._height()
         if self._y is None:
-            self._y = (sh - h - self.margin_px) if self.position == "bottom" else self.margin_px
+            lift = self.stack * (h + 10)
+            self._y = (sh - h - self.margin_px - lift) if self.position == "bottom" else self.margin_px + lift
         elif not initial and self.position == "bottom":
             # При смене высоты держим нижний край на месте
             self._y = self._bottom - h

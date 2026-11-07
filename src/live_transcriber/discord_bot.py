@@ -1416,11 +1416,7 @@ def main() -> None:
         sys.exit(2)
     overlay = None
     if cfg.overlay.enabled and not a.no_overlay:
-        o = cfg.overlay
-        overlay = SubtitleOverlay(badge_text=o.badge_text, badge_color=o.badge_color,
-                                  lines=o.lines, font_size=o.font_size, font=o.font, show_original=o.show_original,
-                                  fade_s=o.fade_s, position=o.position, margin_px=o.margin_px,
-                                  width_ratio=o.width_ratio)
+        overlay = SubtitleOverlay.from_config(cfg.overlay)
     from .dpi import enable_dpi_awareness
     enable_dpi_awareness()       # до создания окна оверлея, иначе промах мимо второго монитора
     _boost_process()

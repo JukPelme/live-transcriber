@@ -418,13 +418,7 @@ class DiscordApp:
                 overlay = None
                 if s.get("overlay"):
                     from .overlay import SubtitleOverlay
-                    ov = cfg.overlay
-                    overlay = SubtitleOverlay(
-                        badge_text=ov.badge_text, badge_color=ov.badge_color,
-                        lines=ov.lines, font_size=ov.font_size, font=ov.font,
-                        show_original=ov.show_original, fade_s=ov.fade_s, position=ov.position,
-                        margin_px=ov.margin_px, width_ratio=ov.width_ratio, master=self.root,
-                    )
+                    overlay = SubtitleOverlay.from_config(cfg.overlay, master=self.root)
                     overlay.start()
                 self._overlay = overlay
                 debug = bool(s.get("debug"))

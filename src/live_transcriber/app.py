@@ -575,13 +575,7 @@ class App:
 
         self.overlay = None
         if cfg.overlay.enabled:
-            self.overlay = SubtitleOverlay(
-                badge_text=cfg.overlay.badge_text, badge_color=cfg.overlay.badge_color,
-                lines=cfg.overlay.lines, font_size=cfg.overlay.font_size, font=cfg.overlay.font,
-                show_original=cfg.overlay.show_original, fade_s=cfg.overlay.fade_s,
-                position=cfg.overlay.position, margin_px=cfg.overlay.margin_px,
-                width_ratio=cfg.overlay.width_ratio, master=self.root,
-            )
+            self.overlay = SubtitleOverlay.from_config(cfg.overlay, master=self.root)
             self.overlay.on_visibility = self._on_overlay_visibility
         self.pipeline = Pipeline(
             cfg, debug=False, keyboard=False, overlay=self.overlay,

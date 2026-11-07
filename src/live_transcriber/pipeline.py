@@ -240,18 +240,7 @@ class Pipeline:
             self._overlay.start()
             self._print_status("Оверлей субтитров: " + ((("запущен: " + self._overlay.describe()) if self._overlay.alive else "НЕ ПОДНЯЛСЯ " + getattr(self._overlay, "last_error", ""))))
         elif cfg.overlay.enabled:
-            self._overlay = SubtitleOverlay(
-                badge_text=cfg.overlay.badge_text,
-                badge_color=cfg.overlay.badge_color,
-                lines=cfg.overlay.lines,
-                font_size=cfg.overlay.font_size,
-                font=cfg.overlay.font,
-                show_original=cfg.overlay.show_original,
-                fade_s=cfg.overlay.fade_s,
-                position=cfg.overlay.position,
-                margin_px=cfg.overlay.margin_px,
-                width_ratio=cfg.overlay.width_ratio,
-            )
+            self._overlay = SubtitleOverlay.from_config(cfg.overlay)
             self._overlay.start()
             self._print_status("Оверлей субтитров: " + ((("запущен: " + self._overlay.describe()) if self._overlay.alive else "НЕ ПОДНЯЛСЯ " + getattr(self._overlay, "last_error", ""))))
 
