@@ -139,6 +139,9 @@ class FakeVT:
     def feed(self, *a, **k): pass
     def say(self, text): pass
 
+    def stream_for(self, user_id, name, lang=None):
+        self.events.append(f"готов поток «{name}»")
+
     def stop(self):
         self.stopped += 1
         self.events.append("переводчик остановлен")
@@ -214,6 +217,23 @@ def check_run_local_order() -> int:
     return ok(tail == want, f"порядок на Стопе: {tail}")
 
 
+def check_run_local_streams_first() -> int:
+    """Детектор речи для собеседника и микрофона готов ДО открытия устройств. Раньше он грузился при первом
+    звуке — в потоке приёма звука и под замком переводчика: медленная загрузка (а с GitHub без ответа —
+    вечная) останавливала приём звука и вешала Стоп."""
+    events = []
+    fake_devices(events)
+    vt = FakeVT(events)
+    stop = threading.Event()
+    stop.set()
+    bot.run_local(local_cfg("Voicemeeter Out B1"), vt, stop=stop)
+    def at(name):
+        return events.index(name) if name in events else 10 ** 6
+    peer_ok = at("готов поток «собеседник»") < at("открыт Voicemeeter Out B2")
+    mine_ok = at("готов поток «я»") < at("открыт Voicemeeter Out B1")
+    return ok(peer_ok and mine_ok, f"потоки собеседника и микрофона готовы до открытия устройств ({events[:6]})")
+
+
 def check_window_start_failure() -> int:
     """Окно Discord: Старт, устройство не открылось — переводчик остановлен, а не брошен в памяти."""
     try:
@@ -266,7 +286,8 @@ def check_window_start_failure() -> int:
 
 def main() -> int:
     bad = check_dead_speaker() + check_two_callers() + check_waits_for_voice()
-    bad += check_run_local_broken_mic() + check_run_local_order() + check_window_start_failure()
+    bad += check_run_local_broken_mic() + check_run_local_order() + check_run_local_streams_first()
+    bad += check_window_start_failure()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 

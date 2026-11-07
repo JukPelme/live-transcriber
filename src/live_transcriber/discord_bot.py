@@ -553,17 +553,26 @@ class VoiceTranslator:
             return d.my_lang
         return d.user_langs.get(str(user_id), d.default_lang)
 
+    def stream_for(self, user_id: int, name: str, lang: Optional[str] = None) -> "_UserStream":
+        """Поток участника; нет — создаётся со своим детектором речи. run_local зовёт заранее, до открытия
+        устройств: иначе детектор грузился бы при первом звуке — в потоке приёма звука и под замком, и
+        медленная загрузка останавливала бы приём звука. В режиме бота участники приходят по ходу — там
+        поток создаёт feed."""
+        with self._lock:
+            st = self.streams.get(user_id)
+            if st is None:
+                st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id),
+                                 turn_detector=self._turn, on_tentative=self._on_tentative,
+                                 on_interim=self._on_interim)
+                self.streams[user_id] = st
+                self._on_status(f"Слушаю {name} ({st.lang})")
+            return st
+
     def feed(self, user_id: int, name: str, pcm: bytes, f32: Optional[np.ndarray] = None,
              lang: Optional[str] = None) -> None:
         try:
+            st = self.stream_for(user_id, name, lang)
             with self._lock:
-                st = self.streams.get(user_id)
-                if st is None:
-                    st = _UserStream(self.cfg, user_id, name, lang or self.user_lang(user_id),
-                                     turn_detector=self._turn, on_tentative=self._on_tentative,
-                                     on_interim=self._on_interim)
-                    self.streams[user_id] = st
-                    self._on_status(f"Слушаю {name} ({st.lang})")
                 segs = st.feed_f32(f32) if f32 is not None else st.feed(pcm)
             for seg in segs:
                 self._enqueue(st, seg)
@@ -1338,6 +1347,10 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
             norm = f", уровень {d.tts_target_db:g} дБ" if d.tts_target_db is not None else ", без нормализации"
             vol = (f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else "") + norm
             vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
+        # Детекторы речи — до открытия устройств, не в потоке приёма звука (VoiceTranslator.stream_for)
+        vt.stream_for(LOCAL_PEER_ID, "собеседник", d.default_lang)
+        if d.speak:
+            vt.stream_for(LOCAL_ME_ID, "я", d.my_lang)
         peer = InputCapture(d.local_discord_in,
                             lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
         peer.start()
