@@ -450,15 +450,18 @@ class App:
             "Чужой голос вырезается ВНУТРИ сегмента (окна 1.5 с). Порог 0.35: мягко, 0.45: жёстко. "
             "Лог: «пропуск» / «обрезано»."))
 
-    def _show_live(self, stats) -> None:
-        self.lbl_live.configure(text="Сейчас: " + stats.live_line())
+    def _show_live(self, p) -> None:
+        sound, warn = p.sound_status()
+        if warn:
+            self._append(warn, "err")
+        self.lbl_live.configure(text="Сейчас: " + " · ".join(x for x in (sound, p.stats.live_line()) if x))
 
     def _live_tick(self) -> None:
         """Раз в 5 с — живые итоги из пайплайна, пока он работает."""
         self._live_job = None
         p = self.pipeline
         if p is not None and self.running and getattr(p, "stats", None) is not None:
-            self._show_live(p.stats)
+            self._show_live(p)
             self._live_job = self.root.after(5000, self._live_tick)
 
     def _fill_devices(self) -> None:

@@ -264,6 +264,19 @@ class AudioCapture:
         indices = np.linspace(0, len(audio) - 1, new_len)
         return np.interp(indices, np.arange(len(audio)), audio).astype(np.float32)
 
+    @property
+    def alive(self) -> bool:
+        """Поток захвата не остановился сам. WASAPI бросает поток, когда устройство пропало или его забрали
+        (переподключились наушники, перестроился звук): колбэк больше не зовётся, а ошибки никто не видит."""
+        s = self._stream
+        if s is None or not self._running:
+            return True
+        try:
+            is_active = getattr(s, "is_active", None)
+            return bool(is_active()) if callable(is_active) else bool(getattr(s, "active", True))
+        except Exception:  # noqa: BLE001
+            return False
+
     def stop(self) -> None:
         """Останавливает захват."""
         self._running = False

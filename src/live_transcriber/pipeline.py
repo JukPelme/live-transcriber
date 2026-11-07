@@ -21,7 +21,7 @@ from .diarizer import HybridDiarizer, SpeakerSegment
 from .gpu_memory import release_gpu_memory
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
-from .session_stats import SessionStats
+from .session_stats import SessionStats, ago
 from .speaker import SpeakerEmbedder, VoiceEnroller, VoiceProfile
 from .twitch_chat import TwitchChat, tts_duration_s
 from .transcriber import REJECT_EMPTY, WhisperTranscriber, TranscriptionResult, make_transcriber
@@ -115,6 +115,11 @@ class Pipeline:
         # Стрим 09.10 показал ~45% сказанного, а где терялось остальное, в файле сессии не было
         self.stats = SessionStats()
         self._lost_frames_s: float = 0.0          # кадры, не влезшие в очередь VAD
+        # Когда в последний раз пришёл не ноль (sound_status): «ждём речь…» не отличала молчание стримера от
+        # звука, который до окна не доходит вовсе
+        self._last_sound: float = 0.0
+        self._silence_warned = False
+        self._dead_warned = False
         # Промежуточные субтитры длинных фраз (_interim): ключи фраз, у которых уже показан итог
         self._interim_done: set = set()
         self.interims_shown: int = 0
@@ -295,6 +300,7 @@ class Pipeline:
         # 6. Запуск захвата
         import time as _time
         self._t0_wall = _time.time()
+        self._last_sound = time.monotonic()
         self._capture.start()
         keys = "[Q] выход  [P] пауза  [M] маркер"
         if self._overlay is not None:
@@ -503,6 +509,8 @@ class Pipeline:
 
     def _on_audio_frame(self, frame: np.ndarray) -> None:
         """Callback от AudioCapture — кладёт фрейм в очередь VAD."""
+        if frame.size and float(np.abs(frame).max()) > 1e-6:
+            self._last_sound = time.monotonic()
         sec = len(frame) / self.config.audio.sample_rate
         if self._paused:
             self.stats.paused_s += sec
@@ -511,6 +519,36 @@ class Pipeline:
             self._audio_queue.put_nowait(frame)
         except queue.Full:
             self._lost_frames_s += sec          # VAD не успевает: звук пропадает, пишем в итоги
+
+    SOUND_SHOW_S = 30.0     # столько без звука — «звука нет N с» в строке «Сейчас» окна
+    SOUND_WARN_S = 120.0    # а столько — одна строка в лог (и в logs/)
+
+    def sound_status(self) -> tuple[str, str]:
+        """(кусок строки «Сейчас», строка в лог или ""). Окно зовёт раз в 5 с.
+
+        06.11 окно стрима не переводило, пока всё не перезапустили, а «Сейчас» писала «ждём речь…» — так же,
+        как когда стример просто молчит. Теперь видно, что звук не приходит вовсе и с какого устройства его
+        ждём. Захват, который сам остановился (WASAPI бросает поток, когда устройство пропало или его забрали),
+        — отдельно: его лечит только Стоп и Старт."""
+        cap = self._capture
+        if cap is None or not self._running:
+            return "", ""
+        if not getattr(cap, "alive", True):
+            warn = "" if self._dead_warned else (f"ВНИМАНИЕ: захват звука с «{cap.device_name}» остановился "
+                                                 "(устройство пропало или переключилось). Нажми Стоп и Старт")
+            self._dead_warned = True
+            return "захват звука остановился — нажми Стоп и Старт", warn
+        self._dead_warned = False
+        silent = time.monotonic() - self._last_sound
+        if silent < self.SOUND_SHOW_S:
+            self._silence_warned = False
+            return "", ""
+        warn = ""
+        if silent >= self.SOUND_WARN_S and not self._silence_warned:
+            self._silence_warned = True
+            warn = (f"ВНИМАНИЕ: {ago(silent)} нет звука с «{cap.device_name}». Если стрим играет — звук идёт мимо: "
+                    "выбери в поле «Устройство» то, куда играет браузер, и нажми Стоп и Старт")
+        return f"звука нет {ago(silent)} · устройство «{cap.device_name}»", warn
 
     def _vad_loop(self) -> None:
         """Поток VAD: читает фреймы, детектит речь, отправляет сегменты."""
