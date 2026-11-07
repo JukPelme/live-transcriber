@@ -169,6 +169,65 @@ def check_game_data(gt) -> int:
     return bad
 
 
+def check_subtitle_terms(gt) -> int:
+    """Окно стрима: в подсказке только ручной словарь (герои, сокращения японцев), а предметы и способности из
+    данных игры — в запрос той фразы, где прозвучали (subtitle_terms). Весь список — 12.7 тыс. знаков в каждом
+    запросе: у qwen3.5-9b на OpenRouter повтор не кэшируется (07.11 ключ Димы упёрся в лимит). «Прозвучало» — во
+    фразе есть четыре знака названия подряд, так узнаётся и искажённое; куски из одной хираганы не в счёт."""
+    import tempfile
+    bad = 0
+    base = Path(tempfile.mkdtemp())
+    (base / "glossaries" / "game_data").mkdir(parents=True)
+    (base / "glossaries" / "x.yaml").write_text(
+        "heroes:\n  Alpha: {ru: [Альфа], ja: [アルファ]}\nterms:\n  Test: {ru: [тест], ja: [テスト]}\n", encoding="utf-8")
+    (base / "glossaries" / "game_data" / "x.yaml").write_text(
+        "items:\n"
+        "  Item: {ru: [Предмет], ja: [アイテム]}\n"
+        "  Two Words: {ru: [Два слова], ja: [ツー・ワーズ]}\n"
+        "abilities:\n"
+        "  Strike: {ru: [Удар], ja: [ストライク], voice: false}\n"
+        "  Claw: {ru: [Коготь], ja: [クロー], voice: false}\n"
+        "  Granny: {ru: [Бабуся], ja: [おばあちゃんの長い脚], voice: false}\n"
+        "  Helpers: {ru: [Помощники], ja: [おてつだい], voice: false}\n", encoding="utf-8")
+    t = gt.load_game_terms("x", base_dir=base)
+    hand = t.ja_ru(game_data=False)
+    bad += ok(hand == "アルファ = Альфа; テスト = тест", f"game_data=False — только ручной словарь: «{hand}»")
+    want = {"アイテムを買った": "アイテム = Предмет", "ｱｲﾃﾑ買った": "アイテム = Предмет",
+            "ストライク！": "ストライク = Удар", "ストライプで": "ストライク = Удар",
+            "ストラップ": "", "ツーワーズと": "ツー・ワーズ = Два слова", "ツー・ワーズ": "ツー・ワーズ = Два слова",
+            "クローで": "クロー = Коготь", "クロスして": "", "おばあちゃんの長い脚で": "おばあちゃんの長い脚 = Бабуся",
+            "おばあちゃんのシールド": "", "リンちゃんのまま": "", "おてつだいしよう": "おてつだい = Помощники", "てつだい": "",
+            "アルファとテスト": "", "こんにちは": "", "": ""}
+    said = {s: t.subtitle_terms(s) for s in want}
+    bad += ok(said == want, "по фразе: предмет и способность; узкая катакана как обычная; искажённое (ストライプ) по четырём "
+              "знакам подряд, трёх мало (ストラップ); точка в названии не мешает; короткое — только целиком (クロス ≠ クロー); "
+              "куски из хираганы не в счёт (おばあちゃん — не «Бабуся»), название из одной хираганы — только целиком; ручное и "
+              "обычная фраза — без добавки" + ("" if said == want else f": {[(s, v) for s, v in said.items() if v != want[s]]}"))
+    bad += ok(gt._ja_grams("・") == () and gt._ja_grams(" ") == (), "«название» из одних точек и пробелов ни с чем не совпадает")
+
+    d = gt.load_game_terms("deadlock")
+    hand = d.ja_ru(game_data=False)
+    bad += ok("ヘイズ = Хейз" in hand and "呪いの遺物/カース = Проклятая реликвия" in hand and "テスラバレット" not in hand
+              and len(hand) < 1700,
+              f"Deadlock: стриму в подсказку герои и сокращения, без данных игры — {len(hand)} знаков вместо {len(d.ja_ru())}")
+    items = d.subtitle_terms("テスラバレットとホロウポイント積んだ")
+    bad += ok("テスラバレット = Тесла-пули" in items and "ホロウポイント = Разрывник" in items and "ヘイズ" not in items,
+              "фраза с двумя предметами — оба в добавке")
+    said = d.subtitle_terms("スピリットライブスケールが回復しているって言うのかな?")
+    bad += ok("スピリットライフスティール = Спиритическая кража здоровья" in said and "ライフストライク" not in said,
+              "искажённое распознаванием название узнано («スピリットライブスケール» со стрима 09.10), а похожее по трём "
+              "знакам «ライフストライク» — нет: со всеми тройками модель выбирала его")
+    said = d.subtitle_terms("おばあちゃんのシールドなんだ。") + d.subtitle_terms("将来オートでわらび使うから")
+    bad += ok("Длинноногая бабуся" not in said and "Сверхбыстрая стрельба" not in said,
+              f"обычные «おばあちゃん» и «オート» не тянут способность и предмет (было: «щит Длинноногой бабуси»): «{said}»")
+    bad += ok(d.subtitle_terms("今日はありがとう、また明日ね") == "" and d.subtitle_terms("拡マガ買った？") == "",
+              "обычная фраза и сокращение из ручного словаря — без добавки")
+    import bench_game_terms as bgt
+    sizes = [len(d.subtitle_terms(s)) for s, _, _ in bgt.SUBS]
+    bad += ok(max(sizes) < 1500, f"добавка на фразах замера — до {max(sizes)} знаков (весь список {len(d.ja_ru())})")
+    return bad
+
+
 def check_names(gt) -> int:
     bad = 0
     pairs, names = gt.parse_names("わらび=Вараби, クロッくん96、 ボス ,")
@@ -284,8 +343,8 @@ def check_window() -> int:
 
 def main() -> int:
     bot, gt, lt = load()
-    bad = (check_dictionary(gt) + check_game_data(gt) + check_names(gt) + check_prompts(bot, lt) + check_wiring(bot)
-           + check_window())
+    bad = (check_dictionary(gt) + check_game_data(gt) + check_subtitle_terms(gt) + check_names(gt)
+           + check_prompts(bot, lt) + check_wiring(bot) + check_window())
     print(f"\n{'ВСЁ ЗЕЛЁНОЕ' if bad == 0 else f'ПРОВАЛОВ: {bad}'}")
     return 1 if bad else 0
 

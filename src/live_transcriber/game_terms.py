@@ -13,13 +13,22 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 GLOSSARY_DIR = "glossaries"
 GAME_DATA_DIR = "game_data"
 PROJECT_DIR = Path(__file__).resolve().parents[2]
+# Сколько знаков японского названия подряд должно быть во фразе (subtitle_terms). Замер 07.11: искажённые
+# варианты названий (соседняя гласная, ウ↔ー, пропал ッ или слог) по трём знакам попадают в добавку в 99%
+# случаев, по четырём — в 89%. Но по трём в добавку лезут и случайные соседи, и qwen3.5-9b их ставит: на 21
+# фразе × 3 обычное слово стало названием 9 раз из 45 против 6 по четырём (весь список — 4), а названий
+# нашлось 45 и 42 из 51 (весь список — 36)
+JA_GRAM = 4
+HIRAGANA = re.compile(r"[ぁ-ゖゝゞ]+")
 
 
 @dataclass
@@ -32,9 +41,10 @@ class GameTerms:
     # обычные слова — «Пинок», «Полёт»). Голосу записи из данных игры даёт voice_terms — по реплике
     subtitles_only: set = field(default_factory=set)
 
-    def ja_ru(self) -> str:
-        """Для перевода японской речи: как название звучит по-японски → как писать по-русски."""
-        return "; ".join(f"{'/'.join(ja)} = {ru[0]}" for _, ru, ja in self.entries)
+    def ja_ru(self, game_data: bool = True) -> str:
+        """Для перевода японской речи: как название звучит по-японски → как писать по-русски.
+        game_data=False — только ручной словарь: окну стрима названия из данных игры даёт subtitle_terms по фразе."""
+        return "; ".join(f"{'/'.join(ja)} = {ru[0]}" for _, ru, ja in (self.entries if game_data else self._hand()))
 
     def _hand(self) -> list:
         return self.entries[:len(self.entries) - self.from_game_data]
@@ -54,6 +64,19 @@ class GameTerms:
             return ""
         return "; ".join(f"{'/'.join(ru)} = {ja[0]}" for en, ru, ja in self.entries[len(self._hand()):]
                          if en not in self.subtitles_only and any(_mentioned(r, words) for r in ru))
+
+    def subtitle_terms(self, text: str) -> str:
+        """Названия из данных игры, похожие на слова японской фразы: «テスラバレット = Тесла-пули».
+
+        Окну стрима весь список (12.7 тыс. знаков) шёл в каждый запрос, а у qwen3.5-9b на OpenRouter повтор
+        подсказки не кэшируется (07.11). Похожее — во фразе есть JA_GRAM знаков названия подряд, так узнаётся и
+        искажённое распознаванием («スピリットライブスケール» = スピリットライフスティール). Название короче —
+        только целиком: «クロス» не «クロー». Способности (voice: false) здесь есть — это субтитры."""
+        t = _ja_norm(text)
+        if not t or not self.from_game_data:
+            return ""
+        return "; ".join(f"{'/'.join(ja)} = {ru[0]}" for _, ru, ja in self.entries[len(self._hand()):]
+                         if any(g in t for j in ja for g in _ja_grams(j)))
 
     def describe(self) -> str:
         """Для лога: «deadlock, 406 названий, из них 347 из данных игры (176 только в субтитры)»."""
@@ -79,6 +102,23 @@ def _mentioned(name: str, words: list[str]) -> bool:
     началу слова. «Беговые ботинки» ловит «беговых ботинок», «Глушитель» — «с глушителем»."""
     parts = [w for w in _words(name) if len(w) >= 4] or _words(name)
     return bool(parts) and all(any(w.startswith(_stem(p)) for w in words) for p in parts)
+
+
+def _ja_norm(text: str) -> str:
+    """Японское без пробелов и точек между словами, знаки обычной ширины (NFKC): «ツー・ワーズ» = «ツーワーズ»."""
+    return re.sub(r"[\s・]", "", unicodedata.normalize("NFKC", text or ""))
+
+
+@lru_cache(maxsize=4096)
+def _ja_grams(name: str) -> tuple:
+    """Куски названия по JA_GRAM знаков подряд: «スロウヘックス» → スロウヘ, ロウヘッ, ウヘック, ヘックス; короткое —
+    целиком. Куски из одной хираганы не в счёт — это обычная речь: «おばあちゃんの長い脚» цеплялось к «リンちゃんの»
+    и к «おばあちゃんのシールド», и модель писала «щит Длинноногой бабуси». Название из одной хираганы — целиком."""
+    n = _ja_norm(name)
+    if len(n) <= JA_GRAM:
+        return (n,) if n else ()            # пустое «название» совпало бы с любой фразой
+    grams = tuple(g for g in (n[i:i + JA_GRAM] for i in range(len(n) - JA_GRAM + 1)) if not HIRAGANA.fullmatch(g))
+    return grams or (n,)
 
 
 def _dirs(base_dir) -> list[Path]:
