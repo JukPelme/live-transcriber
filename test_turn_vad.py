@@ -44,7 +44,9 @@ def _load_vad_module():
     """Импортируем vad.py с заглушкой вместо torch (в CI/песочнице torch может не быть)."""
     fake_model = {}
     torch_stub = types.ModuleType("torch")
-    torch_stub.hub = types.SimpleNamespace(load=lambda *a, **k: (fake_model["m"], None))
+    # get_dir — папка без кэша: vad._load_silero пойдёт в hub.load (заглушка), а не в настоящий кэш
+    torch_stub.hub = types.SimpleNamespace(load=lambda *a, **k: (fake_model["m"], None),
+                                           get_dir=lambda: "/nonexistent-torch-hub")
     torch_stub.from_numpy = lambda x: types.SimpleNamespace(float=lambda: x)
     sys.modules.setdefault("torch", torch_stub)
     path = Path(__file__).parent / "src" / "live_transcriber" / "vad.py"

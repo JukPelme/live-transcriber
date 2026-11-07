@@ -51,7 +51,7 @@ class FakeSilero:
 
 
 SILERO = {"m": FakeSilero([])}
-stub("torch", hub=types.SimpleNamespace(load=lambda *a, **k: (SILERO["m"], None)),
+stub("torch", hub=types.SimpleNamespace(load=lambda *a, **k: (SILERO["m"], None), get_dir=lambda: "/nonexistent-torch-hub"),
      from_numpy=lambda x: types.SimpleNamespace(float=lambda: x),
      cuda=types.SimpleNamespace(is_available=lambda: False))
 stub("faster_whisper", WhisperModel=object)

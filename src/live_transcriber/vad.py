@@ -4,12 +4,29 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
 import torch
 
 CHUNK = 512    # Silero VAD при 16 кГц берёт ровно 512 сэмплов (32 мс)
+SILERO_REPO = "snakers4/silero-vad"
+
+
+def _load_silero():
+    """Silero из кэша torch.hub, без сети.
+
+    torch.hub.load("snakers4/silero-vad") без ветки при каждом вызове спрашивает у github.com, какая ветка
+    главная, и ждёт ответа без ограничения по времени. Окно Discord создаёт детектор при первом звуке
+    собеседника, в потоке приёма звука: не ответь GitHub — приём звука и Стоп висели бы насовсем (опыт
+    07.11). Кэша нет (первый запуск) — качаем с явной веткой, без того вопроса."""
+    hub = Path(torch.hub.get_dir())
+    for ref in ("master", "main"):
+        local = hub / f"snakers4_silero-vad_{ref}"
+        if (local / "hubconf.py").is_file():
+            return torch.hub.load(str(local), "silero_vad", source="local", onnx=False)
+    return torch.hub.load(f"{SILERO_REPO}:master", "silero_vad", trust_repo=True, onnx=False)
 
 
 @dataclass
@@ -77,11 +94,7 @@ class SileroVAD:
         self.turn_detector = turn_detector
         self.turn_check_silence_s = min(float(turn_check_silence_s), silence_s)
 
-        # Загрузка модели Silero VAD
-        self._model, self._utils = torch.hub.load(
-            "snakers4/silero-vad", "silero_vad",
-            trust_repo=True, onnx=False
-        )
+        self._model, self._utils = _load_silero()
         self._model.eval()
 
         # Состояние
