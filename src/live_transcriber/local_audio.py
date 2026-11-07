@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from typing import Callable, Optional
 
 import numpy as np
@@ -105,10 +106,15 @@ class InputCapture:
         self.peak_db = -120.0
         self._peak_win = -120.0
         self.blocks = 0
+        # Когда в последний раз пришёл не ноль (time.monotonic). Выключенный Voicemeeter отдаёт одни нули:
+        # блоки идут, а звука нет — run_local по этому времени и предупреждает
+        self.last_sound = time.monotonic()
 
     def _apply_gain(self, x: np.ndarray) -> np.ndarray:
         self.blocks += 1
         raw_peak = float(np.abs(x).max()) if x.size else 0.0
+        if raw_peak > 1e-6:
+            self.last_sound = time.monotonic()
         if self.auto_gain:
             # Огибающая речи (быстрый подъём, медленный спад); тянем пик речи к ~0.4, не выше x8.
             # Ниже порога (шум комнаты, −40 дБ) усиление не растёт — иначе шум раздувается до уровня речи

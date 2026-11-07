@@ -32,6 +32,11 @@ def _f(x: Optional[float]) -> str:
     return "—" if x is None else f"{x:.1f}"
 
 
+def ago(seconds: float) -> str:
+    """«45 с» или «2 мин» — сколько уже нет звука."""
+    return f"{seconds:.0f} с" if seconds < 90 else f"{seconds / 60:.0f} мин"
+
+
 def _n(n: int, one: str, few: str, many: str) -> str:
     """1 фраза, 2 фразы, 5 фраз."""
     k = n % 100

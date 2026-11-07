@@ -15,6 +15,8 @@ import argparse
 import asyncio
 import os
 import queue
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -29,7 +31,7 @@ from .diarizer import SpeakerSegment
 from .gpu_memory import release_gpu_memory
 from .output import SessionOutput
 from .overlay import SubtitleOverlay
-from .session_stats import SessionStats, net_line, probe_connection
+from .session_stats import SessionStats, ago, net_line, probe_connection
 from .transcriber import make_transcriber
 from .vad import SileroVAD, SpeechSegment
 
@@ -1324,6 +1326,29 @@ def build_bot(cfg: AppConfig, vt: VoiceTranslator):
     return client
 
 
+# Столько секунд одних нулей из Discord — строка в лог. 06.11 Voicemeeter был выключен, из Discord 13 минут
+# шли нули, и окно молчало. Нули бывают и когда в канале просто молчат — поэтому одна строка, а не тревога
+ZEROS_WARN_S = 120.0
+VOICEMEETER_EXE = re.compile(r'"voicemeeter[^"]*\.exe"', re.I)
+
+
+def voicemeeter_in(tasklist: str) -> bool:
+    """Есть ли Voicemeeter (обычный, Banana, Potato) в выводе tasklist /FO CSV."""
+    return bool(VOICEMEETER_EXE.search(tasklist or ""))
+
+
+def voicemeeter_running() -> Optional[bool]:
+    """Запущен ли Voicemeeter. None — не узнать (не Windows, tasklist не ответил)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:  # noqa: BLE001
+        return None
+    return voicemeeter_in(out.decode("latin-1", errors="replace"))
+
+
 def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Event] = None) -> None:
     """Без бота: слушаем вывод Discord с виртуального кабеля и свой микрофон, озвучку играем в виртуальный микрофон.
 
@@ -1339,6 +1364,9 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
     d = cfg.discord
     player = peer = mic = None
     try:
+        if "voicemeeter" in f"{d.local_discord_in} {d.local_tts_out}".lower() and voicemeeter_running() is False:
+            vt._on_status("ВНИМАНИЕ: Voicemeeter не запущен — звук Discord не дойдёт до переводчика, а клон — до "
+                          "твоего микрофона в Discord. Запусти Voicemeeter и нажми Старт ещё раз")
         if d.speak:
             player = OutputPlayer(d.local_tts_out, volume=d.tts_volume, target_db=d.tts_target_db)
             player.start()
@@ -1374,9 +1402,18 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
             vt.say("翻訳、接続しました。テスト、テスト。")
         vt._on_status("Локальный режим работает.")
         tick = 0
+        warned_zeros = False
         while not (stop is not None and stop.is_set()):
             time.sleep(0.5)
             tick += 1
+            silent = time.monotonic() - peer.last_sound
+            if silent >= ZEROS_WARN_S and not warned_zeros:
+                warned_zeros = True
+                vt._on_status(f"ВНИМАНИЕ: из Discord уже {ago(silent)} одни нули — переводчик не слышит канал. "
+                              "Если в канале говорят: проверь, что запущен Voicemeeter, в Discord устройство "
+                              "вывода — Voicemeeter Aux Input, а у полосы AUX в Voicemeeter горит B2")
+            elif silent < ZEROS_WARN_S:
+                warned_zeros = False            # звук вернулся — следующая долгая тишина снова в лог
             if vt.debug and tick % 6 == 0:
                 # Индикатор уровней: громче всего за эти 3 секунды, а не случайный блок.
                 # Речь должна давать −20…−6 дБ, тишина ≈ −60…−120. Ниже −25 на речи whisper гадает

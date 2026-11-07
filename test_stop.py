@@ -134,8 +134,10 @@ class FakeVT:
         self.events, self.debug, self.stopped = events, False, 0
         self.play_local = self.player = None
         self.stats = types.SimpleNamespace(setup={})
+        self.said = []
 
-    def _on_status(self, m): pass
+    def _on_status(self, m):
+        self.said.append(m)
     def _on_debug(self, m): pass
     def feed(self, *a, **k): pass
     def say(self, text): pass
@@ -155,6 +157,7 @@ def fake_devices(events):
     class Cap:
         def __init__(self, device, on_audio, gain=1.0, auto_gain=False, **kw):
             self.device_name, self.gain, self.auto_gain, self.blocks = device, gain, auto_gain, 1
+            self.last_sound = time.monotonic()          # звука с открытия не было: одни нули
 
         def start(self):
             if self.device_name == "BROKEN":
@@ -249,6 +252,60 @@ def check_run_local_devices_in_setup() -> int:
     return ok(got == want, f"устройства в итогах сессии: {got}")
 
 
+def check_voicemeeter() -> int:
+    """Voicemeeter не запущен — окно говорит это при Старте. 06.11 Дима забыл его включить: из Discord шли
+    одни нули, и окно молчало."""
+    bad = 0
+    tasklist = ('"System Idle Process","0","Services","0","8 K"\n"voicemeeterpro.exe","4312","Console","1","45 120 K"\n'
+                '"python.exe","7788","Console","1","1 200 000 K"\n')
+    bad += ok(bot.voicemeeter_in(tasklist) and bot.voicemeeter_in('"voicemeeter8x64.exe","1","C","1","9 K"')
+              and not bot.voicemeeter_in('"python.exe","1","C","1","9 K"\n"Discord.exe","2","C","1","9 K"'),
+              "по списку процессов: Banana и Potato — запущен, без них — нет")
+    saved = bot.voicemeeter_running
+    try:
+        for state in (False, True, None):
+            events = []
+            fake_devices(events)
+            vt = FakeVT(events)
+            bot.voicemeeter_running = lambda s=state: s
+            stop = threading.Event()
+            stop.set()
+            bot.run_local(local_cfg("HyperX"), vt, stop=stop)
+            warned = any("Voicemeeter не запущен" in str(m) for m in vt.said)
+            bad += ok(warned == (state is False),
+                      f"Voicemeeter {'выключен' if state is False else 'запущен' if state else 'не узнать'}: "
+                      f"предупреждение {'есть' if warned else 'нет'}")
+    finally:
+        bot.voicemeeter_running = saved
+    return bad
+
+
+def check_zeros() -> int:
+    """Из Discord долго идут одни нули — одна строка в лог: если в канале говорят, звук не доходит."""
+    import live_transcriber.local_audio as la
+    bad = 0
+    saved = bot.ZEROS_WARN_S, bot.voicemeeter_running
+    bot.ZEROS_WARN_S, bot.voicemeeter_running = 0.8, (lambda: True)
+    try:
+        for sound in (False, True):
+            events = []
+            fake_devices(events)
+            if sound:                                   # звук идёт всё время
+                class Loud(la.InputCapture):
+                    last_sound = property(lambda self: time.monotonic(), lambda self, v: None)
+                la.InputCapture = Loud
+            vt = FakeVT(events)
+            stop = threading.Event()
+            threading.Timer(1.8, stop.set).start()
+            bot.run_local(local_cfg("HyperX"), vt, stop=stop)
+            n = sum("одни нули" in str(m) for m in vt.said)
+            bad += ok(n == (0 if sound else 1),
+                      f"{'звук идёт' if sound else 'одни нули'}: предупреждений {n} (ждём {0 if sound else 1})")
+    finally:
+        bot.ZEROS_WARN_S, bot.voicemeeter_running = saved
+    return bad
+
+
 def check_window_start_failure() -> int:
     """Окно Discord: Старт, устройство не открылось — переводчик остановлен, а не брошен в памяти."""
     try:
@@ -302,7 +359,7 @@ def check_window_start_failure() -> int:
 def main() -> int:
     bad = check_dead_speaker() + check_two_callers() + check_waits_for_voice()
     bad += check_run_local_broken_mic() + check_run_local_order() + check_run_local_streams_first()
-    bad += check_run_local_devices_in_setup()
+    bad += check_run_local_devices_in_setup() + check_voicemeeter() + check_zeros()
     bad += check_window_start_failure()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
