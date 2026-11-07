@@ -99,6 +99,9 @@ class Pipeline:
         self._diarizer: Optional[HybridDiarizer] = None
         self._output: Optional[SessionOutput] = None
         self._translator: Optional[NLLBTranslator] = None
+        # Словарь игры (только у перевода LLM): предметы и способности из данных игры идут в запрос той
+        # фразы, где прозвучали (_mt), а не все в каждый
+        self._game = None
         self._overlay: Optional[SubtitleOverlay] = None
         # Фильтр голоса стримера
         self._embedder: Optional[SpeakerEmbedder] = None
@@ -194,14 +197,17 @@ class Pipeline:
             self._print_status(f"Переводчик LLM: {cfg.translation.llm_base_url} "
                                f"({cfg.translation.src_lang}→{cfg.translation.tgt_lang})...")
             # Словарь игры (герои, объекты карты): только подсказка переводу, в whisper не идёт.
-            # Не загрузился — переводим без него, стрим из-за словаря не встаёт
+            # Не загрузился — переводим без него, стрим из-за словаря не встаёт. В подсказке — ручной
+            # словарь (герои, сокращения японцев), предметы и способности из данных игры — по фразе (_mt)
             game_ja_ru = ""
             if getattr(cfg.translation, "game", ""):
                 from .game_terms import load_game_terms
                 try:
                     game = load_game_terms(cfg.translation.game)
-                    game_ja_ru = game.ja_ru()
-                    self._print_status(f"Словарь игры: {game.describe()}")
+                    game_ja_ru = game.ja_ru(game_data=False)
+                    self._game = game
+                    self._print_status(f"Словарь игры: {game.describe()}" + (
+                        "; предметы и способности — в запрос той фразы, где прозвучали" if game.from_game_data else ""))
                 except Exception as e:  # noqa: BLE001
                     self._print_status(f"словарь игры не загрузился ({e}) — перевожу без него")
             self._translator = LLMTranslator(
@@ -666,7 +672,7 @@ class Pipeline:
         if self._translator is not None:
             t_tr = time.perf_counter()
             try:
-                translation = self._translator.translate(result.text)
+                translation = self._mt(self._translator, result.text)
                 err = getattr(self._translator, "last_error", "")
                 if not translation and err and err != self._last_mt_error:
                     self._last_mt_error = err
@@ -838,12 +844,22 @@ class Pipeline:
             try:
                 # NLLB контекста не помнит и commit не знает; LLM — помнит, черновик туда не пишем
                 tr = self._translator
-                text = tr.translate(res.text, commit=False) if hasattr(tr, "remember") else tr.translate(res.text)
+                text = self._mt(tr, res.text, commit=False) if hasattr(tr, "remember") else tr.translate(res.text)
             except Exception:  # noqa: BLE001
                 text = ""
         if key not in self._interim_done and ov.alive:
             ov.push(text or res.text, res.text if text else "", key=key, interim=True)
             self.interims_shown += 1
+
+    def _mt(self, tr, text: str, **kw) -> str:
+        """Перевод фразы LLM: предметы и способности игры, похожие на её слова, — в конец подсказки только
+        этого запроса (GAME_ITEMS). Обычная фраза идёт как раньше. Словарь есть только у LLM (start)."""
+        game = getattr(self, "_game", None)
+        items = game.subtitle_terms(text) if game is not None else ""
+        if items:
+            from .llm_translator import GAME_ITEMS
+            kw["extra_system"] = GAME_ITEMS.format(terms=items)
+        return tr.translate(text, **kw)
 
     @staticmethod
     def _drain_queue(q: queue.Queue) -> None:

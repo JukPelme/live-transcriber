@@ -454,6 +454,77 @@ def check_diarization_off() -> int:
               f"диаризация выкл — монитор не запущен ({off[0]}), вкл — запущен ({on})")
 
 
+class ItemsTr(FakeTr):
+    """Как LLMTranslator: extra_system — добавка в конец подсказки только этого запроса."""
+    def translate(self, text, commit=True, extra_system=""):
+        self.calls.append((text, commit, extra_system))
+        return "ru:" + text
+
+
+def check_game_items(cfg) -> int:
+    """Предметы и способности из данных игры — в запрос той фразы, где прозвучали: и итог, и промежуточный.
+    Обычная фраза — запрос как раньше. Весь список (12.7 тыс. знаков) в каждом запросе стоил на qwen3.5-9b
+    ~$0.4 в час стрима вместо ~$0.1: повтор подсказки там не кэшируется (07.11)."""
+    from live_transcriber.game_terms import load_game_terms
+    from live_transcriber.llm_translator import GAME_ITEMS
+    p = make(cfg)
+    p._game, p._translator = load_game_terms("deadlock"), ItemsTr()
+    p._transcriber.script = [("テスラバレット積んだ", "", {}), ("今日はありがとう", "", {}), ("ホロウポイント", "", {})]
+    p._process_segment(seg(5.0, 2.0))
+    p._process_segment(seg(9.0, 2.0))
+    p._interim(seg(13.0, 2.5))
+    calls, head = p._translator.calls, GAME_ITEMS.split("{")[0].strip()
+    return ok(len(calls) == 3 and head in calls[0][2] and "テスラバレット = Тесла-пули" in calls[0][2]
+              and calls[1][2] == "" and calls[2][1] is False and "ホロウポイント = Разрывник" in calls[2][2],
+              "предмет — в конец подсказки своей фразы (и промежуточной), обычная фраза — без добавки: "
+              f"{[(c[0], c[1], c[2].strip()[:70]) for c in calls]}")
+
+
+def check_game_wiring() -> int:
+    """Старт окна стрима: переводчику в подсказку — ручной словарь (герои, сокращения), а данные игры
+    остаются в конвейере для фраз; в логе видно, как словарь подключён."""
+    import tempfile
+    import live_transcriber.llm_translator as lt
+    made, log = [], []
+
+    class Tr(ItemsTr):
+        def __init__(self, **kw):
+            super().__init__()
+            self.kw, self.model, self.provider, self.base_url = kw, kw.get("model", ""), "", kw.get("base_url", "")
+            made.append(self)
+
+        def load(self): pass
+
+    class Cap:
+        def __init__(self, **kw): self.device_name, self.alive = "test", True
+        def start(self): pass
+        def stop(self): pass
+
+    saved = pl.AudioCapture, pl.make_transcriber, pl.SileroVAD, lt.LLMTranslator
+    pl.AudioCapture, pl.make_transcriber = Cap, (lambda c: types.SimpleNamespace(load=lambda: None))
+    pl.SileroVAD = lambda **kw: types.SimpleNamespace(short_dropped_s=0.0, short_dropped=0, min_speech_s=0.3)
+    lt.LLMTranslator = Tr
+    try:
+        cfg = load_config(str(ROOT / "config-stream.yaml"))
+        cfg.overlay.enabled = cfg.twitch.enabled = cfg.speaker.enabled = cfg.diarization.enabled = False
+        cfg.speaker.profile = ""
+        cfg.output.dir, cfg.output.console, cfg.output.rich_console = tempfile.mkdtemp(), False, False
+        p = pl.Pipeline(cfg, keyboard=False, on_status=log.append)
+        p.start()
+        game = getattr(p, "_game", None)
+        p.stop()
+    finally:
+        pl.AudioCapture, pl.make_transcriber, pl.SileroVAD, lt.LLMTranslator = saved
+    terms = made[0].kw.get("game_terms", "") if made else ""
+    bad = ok("ヘイズ = Хейз" in terms and "呪いの遺物/カース = Проклятая реликвия" in terms and "テスラバレット" not in terms
+             and len(terms) < 1700, f"в подсказке стрима герои и сокращения, без данных игры ({len(terms)} знаков)")
+    bad += ok(game is not None and game.from_game_data > 300 and "Тесла-пули" in game.subtitle_terms("テスラバレット"),
+              "данные игры — у конвейера, для фраз")
+    said = [m for m in log if "Словарь игры" in str(m)]
+    bad += ok(len(said) == 1 and "deadlock" in said[0] and "где прозвучали" in said[0], f"в логе: {said}")
+    return bad
+
+
 def check_config() -> int:
     s, d = load_config(str(ROOT / "config-stream.yaml")), load_config(str(ROOT / "config-discord.yaml"))
     return ok(s.overlay.interim_s == 2.5 and d.overlay.interim_s == 0.0,
@@ -466,7 +537,7 @@ def main() -> int:
     cfg.output.console = False
     cfg.speaker.enabled = False
     bad = check_whisper() + check_vad_short() + check_report(cfg) + check_interim(cfg) + check_config()
-    bad += check_translator_crash(cfg) + check_diarization_off()
+    bad += check_translator_crash(cfg) + check_diarization_off() + check_game_items(cfg) + check_game_wiring()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
 
