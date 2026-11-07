@@ -305,6 +305,8 @@ class Pipeline:
         asr = t.qwen_model if t.backend == "qwen3-asr" else f"{t.model} ({t.compute_type})"
         on = self._profile is not None and spk.enabled
         self.stats.setup = {
+            # С какого устройства слушали: 06.11 по файлу было не понять, слышало ли окно стрим вообще
+            "звук": self._capture.device_name,
             "распознавание": asr,
             "перевод": self._mt_name() if self._translator is not None else "выкл",
             "словарь игры": cfg.translation.game or "нет",

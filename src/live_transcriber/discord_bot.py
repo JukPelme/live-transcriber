@@ -1347,6 +1347,8 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
             norm = f", уровень {d.tts_target_db:g} дБ" if d.tts_target_db is not None else ", без нормализации"
             vol = (f", громкость x{d.tts_volume:g}" if d.tts_volume != 1.0 else "") + norm
             vt._on_status(f"Озвучка идёт в устройство: {player.device_name}{vol}")
+            # Устройства — в итоги сессии: 06.11 Voicemeeter был выключен, и по файлу этого не понять
+            vt.stats.setup["клон в"] = player.device_name
         # Детекторы речи — до открытия устройств, не в потоке приёма звука (VoiceTranslator.stream_for)
         vt.stream_for(LOCAL_PEER_ID, "собеседник", d.default_lang)
         if d.speak:
@@ -1355,6 +1357,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
                             lambda x: vt.feed(LOCAL_PEER_ID, "собеседник", b"", f32=x, lang=d.default_lang))
         peer.start()
         vt._on_status(f"Слушаю Discord с устройства: {peer.device_name} ({d.default_lang})")
+        vt.stats.setup["звук Discord"] = peer.device_name
         if "voicemeeter" not in peer.device_name.lower():
             vt._on_status("ВНИМАНИЕ: звук Discord должен идти с устройства Voicemeeter (Out B2), а не с микрофона. "
                           "Проверь discord.local_discord_in в config-discord.yaml")
@@ -1365,6 +1368,7 @@ def run_local(cfg: AppConfig, vt: VoiceTranslator, stop: Optional[threading.Even
             mic.start()
             vt._on_status(f"Слушаю мой микрофон: {mic.device_name} ({d.my_lang}), "
                           + ("автоусиление" if mic.auto_gain else f"усиление x{mic.gain:g}"))
+            vt.stats.setup["микрофон"] = mic.device_name
             if mic.device_name == peer.device_name:
                 vt._on_status("ВНИМАНИЕ: микрофон и звук Discord — одно устройство, так работать не будет")
             vt.say("翻訳、接続しました。テスト、テスト。")

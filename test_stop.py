@@ -133,6 +133,7 @@ class FakeVT:
     def __init__(self, events):
         self.events, self.debug, self.stopped = events, False, 0
         self.play_local = self.player = None
+        self.stats = types.SimpleNamespace(setup={})
 
     def _on_status(self, m): pass
     def _on_debug(self, m): pass
@@ -234,6 +235,20 @@ def check_run_local_streams_first() -> int:
     return ok(peer_ok and mine_ok, f"потоки собеседника и микрофона готовы до открытия устройств ({events[:6]})")
 
 
+def check_run_local_devices_in_setup() -> int:
+    """В итогах сессии — с каких устройств слушали Discord и микрофон и куда шёл клон. 06.11 Voicemeeter был
+    выключен, и по файлу этого было не понять."""
+    events = []
+    fake_devices(events)
+    vt = FakeVT(events)
+    stop = threading.Event()
+    stop.set()
+    bot.run_local(local_cfg("HyperX"), vt, stop=stop)
+    want = {"звук Discord": "Voicemeeter Out B2", "микрофон": "HyperX", "клон в": "Voicemeeter In 1"}
+    got = {k: vt.stats.setup.get(k) for k in want}
+    return ok(got == want, f"устройства в итогах сессии: {got}")
+
+
 def check_window_start_failure() -> int:
     """Окно Discord: Старт, устройство не открылось — переводчик остановлен, а не брошен в памяти."""
     try:
@@ -287,6 +302,7 @@ def check_window_start_failure() -> int:
 def main() -> int:
     bad = check_dead_speaker() + check_two_callers() + check_waits_for_voice()
     bad += check_run_local_broken_mic() + check_run_local_order() + check_run_local_streams_first()
+    bad += check_run_local_devices_in_setup()
     bad += check_window_start_failure()
     print(f"\n{'ВСЁ OK' if not bad else f'ПРОВАЛОВ: {bad}'}")
     return bad
