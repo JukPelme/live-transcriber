@@ -364,8 +364,10 @@ class App:
         st.configure("Jump.TButton", background=ACCENT, foreground="#111", padding=(10, 3))
         st.map("Jump.TButton", background=[("active", "#d9ff7a")])
         # Держим лог в рамках (2000 строк), иначе за часовой стрим разрастётся
+        # Тот же лог — в logs/stream_<дата>.log: 06.11 неудачный запуск следов не оставил (window_log.py)
+        from .window_log import WindowLog
         self.logv = FollowLog(self.log, sb, ttk.Button(logf, text="↓ К последним строкам", style="Jump.TButton"),
-                              max_lines=2000)
+                              max_lines=2000, sink=WindowLog(self.project_dir / "logs", "stream").write)
 
     def _setup_clipboard(self) -> None:
         """Ctrl+C/V/X/A по коду клавиши: tkinter на Windows с русской раскладкой их иначе не видит.

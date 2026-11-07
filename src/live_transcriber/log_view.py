@@ -16,12 +16,13 @@ from typing import Iterable
 class FollowLog:
     """tk.Text (state=disabled) с полосой прокрутки и плавающей кнопкой «к последним строкам»."""
 
-    def __init__(self, text, scrollbar=None, jump=None, max_lines: int = 0, trim: int = 200) -> None:
+    def __init__(self, text, scrollbar=None, jump=None, max_lines: int = 0, trim: int = 200, sink=None) -> None:
         self.text = text
         self.scrollbar = scrollbar
         self.jump = jump
         self.max_lines = max_lines      # 0 — без предела; сверх него срезаются trim самых старых строк
         self.trim = trim
+        self.sink = sink                # куда ещё писать строки (window_log.WindowLog.write — в файл)
         self.follow = True
         self._jump_shown = False
         text.configure(yscrollcommand=self._on_view)
@@ -48,6 +49,8 @@ class FollowLog:
         if follow:
             t.see("end")
         t.configure(state="disabled")
+        if self.sink is not None:
+            self.sink("".join(s for s, _ in parts))
 
     def to_end(self) -> None:
         self.follow = True

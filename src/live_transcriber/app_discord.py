@@ -322,8 +322,11 @@ class DiscordApp:
         self.log.tag_configure("peer_src", foreground=DIM, font=("Consolas", 9))
         self.log.tag_configure("me", foreground=ME)
         self.log.configure(state="disabled")
+        # Тот же лог — в logs/discord_<дата>.log, время строк общее с окном стрима (window_log.py)
+        from .window_log import WindowLog
         self.logv = FollowLog(self.log, sb, tk.Button(logf, text="↓ К последним строкам", bg=ACCENT, fg="#111",
-                                                      relief="flat", font=("Segoe UI", 10), padx=10, pady=2))
+                                                      relief="flat", font=("Segoe UI", 10), padx=10, pady=2),
+                              sink=WindowLog(self.dir / "logs", "discord").write)
 
     # ----------------------------------------------------------------- лог
     def _append(self, text: str, tag: str = "status") -> None:

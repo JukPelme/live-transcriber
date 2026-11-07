@@ -1,6 +1,8 @@
 .venv*/
 __pycache__/
 sessions/
+# Лог окон (logs/<окно>_<дата>.log) — у каждого свой, присылается при разборе
+logs/
 *.pyc
 profiles/*.wav
 profiles/*.m4a
